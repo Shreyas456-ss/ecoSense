@@ -1,0 +1,6 @@
+{
+  "name": "EcoSense",
+  "description": "Smart Environmental Health Monitoring & Awareness System for ESP32 sensor readings.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
