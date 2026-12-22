@@ -1,3 +1,4 @@
+
 import { useEffect, useState } from 'react';
 import { Check, CheckCircle2, Copy, Plug, RotateCcw, Save, XCircle } from 'lucide-react';
 import {
@@ -59,7 +60,7 @@ from flask_cors import CORS
 from datetime import datetime, timezone
 
 app = Flask(__name__)
-CORS(app)  # Allow browser requests from EcoSense
+CORS(app)
 
 readings = []
 
@@ -99,12 +100,12 @@ const SQL_SCHEMA_SNIPPET = `CREATE TABLE sensor_readings (
 );
 
 CREATE TABLE pollution_events (
-  event_id TEXT PRIMARY KEY,          -- e.g. ECO-EVT-0001
-  event_type TEXT NOT NULL,           -- Sudden spike | Gradual increase | Mixed onset
+  event_id TEXT PRIMARY KEY,
+  event_type TEXT NOT NULL,
   primary_sensor TEXT NOT NULL,
   detected_at TEXT NOT NULL,
   peak_at TEXT NOT NULL,
-  recovered_at TEXT,                  -- NULL while Active
+  recovered_at TEXT,
   initial_reading REAL,
   peak_reading REAL,
   rate_per_minute REAL,
@@ -112,7 +113,7 @@ CREATE TABLE pollution_events (
   duration_seconds INTEGER,
   recovery_duration_seconds INTEGER,
   recovery_pattern TEXT,
-  status TEXT NOT NULL,               -- active | recovered
+  status TEXT NOT NULL,
   fingerprint_name TEXT,
   explanation TEXT
 );
@@ -129,7 +130,7 @@ CREATE TABLE interventions (
   post_value REAL,
   observed_change REAL,
   percent_change REAL,
-  outcome TEXT                        -- Observed decrease | Remained similar | etc.
+  outcome TEXT
 );`;
 
 export function SettingsSection({
@@ -191,15 +192,29 @@ export function SettingsSection({
   const handleTest = async () => {
     setTesting(true);
     setTestResult(null);
-    const result = await onTestConnection(urlDraft);
-    setTestResult(result);
-    setTesting(false);
+
+    try {
+      const result = await onTestConnection(urlDraft);
+      setTestResult(result);
+    } catch {
+      setTestResult({
+        ok: false,
+        message: 'Connection test failed. Please check the backend URL.',
+      });
+    } finally {
+      setTesting(false);
+    }
   };
 
-  const updateDraftValue = (key: SensorKey, field: 'attention' | 'warning', raw: string) => {
+  const updateDraftValue = (
+    key: SensorKey,
+    field: 'attention' | 'warning',
+    raw: string
+  ) => {
     const num = Number(raw);
     setThresholdError(null);
     setThresholdSaved(false);
+
     setThresholdDraft((prev) => ({
       ...prev,
       [key]: {
@@ -211,8 +226,10 @@ export function SettingsSection({
 
   const handleSaveThresholds = (e: React.FormEvent) => {
     e.preventDefault();
+
     for (const key of SENSOR_KEYS) {
       const pair = thresholdDraft[key];
+
       if (pair.warning <= pair.attention) {
         setThresholdError(
           `${SENSOR_METADATA[key].label}: High warning threshold must be greater than Needs attention threshold.`
@@ -220,6 +237,7 @@ export function SettingsSection({
         return;
       }
     }
+
     setThresholdError(null);
     onSaveThresholds(thresholdDraft);
     setThresholdSaved(true);
@@ -246,15 +264,24 @@ export function SettingsSection({
     }
   };
 
+  // Updated gas detection settings for the preliminary MQ-135 baseline.
   const handleSaveDetection = (e: React.FormEvent) => {
     e.preventDefault();
+
     onSaveDetectionConfig({
-      gasSpikeDelta: Math.max(10, detectionDraft.gasSpikeDelta),
+      gasSpikeDelta: Math.max(8, detectionDraft.gasSpikeDelta),
       gasSpikePercent: Math.max(5, detectionDraft.gasSpikePercent),
-      gradualGasRise: Math.max(15, detectionDraft.gradualGasRise),
-      gradualMinReadings: Math.max(4, Math.min(12, Math.round(detectionDraft.gradualMinReadings))),
-      gradualMinFitPct: Math.max(20, Math.min(95, Math.round(detectionDraft.gradualMinFitPct))),
+      gradualGasRise: Math.max(8, detectionDraft.gradualGasRise),
+      gradualMinReadings: Math.max(
+        4,
+        Math.min(12, Math.round(detectionDraft.gradualMinReadings))
+      ),
+      gradualMinFitPct: Math.max(
+        20,
+        Math.min(95, Math.round(detectionDraft.gradualMinFitPct))
+      ),
     });
+
     setDetectionSaved(true);
     window.setTimeout(() => setDetectionSaved(false), 2000);
   };
@@ -267,11 +294,12 @@ export function SettingsSection({
           <div>
             <h2 className="text-lg font-semibold text-slate-50">Backend Connection</h2>
             <p className="mt-1 text-sm text-slate-400">
-              Configure your teammate&apos;s Python Flask server address. Live Mode polls{' '}
+              Configure your Python Flask server address. Live Mode polls{' '}
               <code className="font-mono text-xs text-cyan-300">/api/latest</code> every{' '}
               {POLL_INTERVAL_MS / 1000} seconds.
             </p>
           </div>
+
           <div className="inline-flex shrink-0 rounded-lg border border-slate-700/60 bg-[#071120] p-1">
             <button
               type="button"
@@ -284,6 +312,7 @@ export function SettingsSection({
             >
               Demo Mode
             </button>
+
             <button
               type="button"
               onClick={() => onChangeMode('live')}
@@ -303,6 +332,7 @@ export function SettingsSection({
             <label htmlFor="backend-url-input" className="block text-xs font-medium text-slate-300">
               Flask Backend Base URL
             </label>
+
             <div className="flex flex-col gap-2 sm:flex-row">
               <input
                 id="backend-url-input"
@@ -316,6 +346,7 @@ export function SettingsSection({
                 placeholder="http://192.168.1.42:5000"
                 className="flex-1 rounded-lg border border-slate-700 bg-[#071120] px-3.5 py-2.5 font-mono text-sm text-slate-100 placeholder:text-slate-500 focus:border-cyan-400 focus:outline-none"
               />
+
               <div className="flex gap-2">
                 <button
                   type="submit"
@@ -324,6 +355,7 @@ export function SettingsSection({
                   {urlSaved ? <Check className="h-3.5 w-3.5" /> : <Save className="h-3.5 w-3.5" />}
                   <span>{urlSaved ? 'Saved' : 'Save URL'}</span>
                 </button>
+
                 <button
                   type="button"
                   onClick={handleTest}
@@ -335,8 +367,10 @@ export function SettingsSection({
                 </button>
               </div>
             </div>
+
             <p className="text-xs text-slate-400">
-              Example for local network: <code className="font-mono text-slate-300">http://192.168.1.42:5000</code>
+              Example for local network:{' '}
+              <code className="font-mono text-slate-300">http://192.168.1.42:5000</code>
               <span className="mx-1.5 text-slate-600" aria-hidden="true">·</span>
               Default: <code className="font-mono text-slate-300">{DEFAULT_BACKEND_URL}</code>
             </p>
@@ -356,8 +390,10 @@ export function SettingsSection({
             ) : (
               <XCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-400" />
             )}
+
             <div className="space-y-1">
               <p className="font-medium">{testResult.message}</p>
+
               {testResult.sample && (
                 <p className="font-mono text-[11px] text-emerald-100/80 tabular-nums">
                   Temp: {testResult.sample.temperature ?? '—'}°C · Humidity:{' '}
@@ -372,8 +408,11 @@ export function SettingsSection({
         <div className="space-y-3 border-t border-slate-700/40 pt-4 text-xs text-slate-400">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <span>
-              Cached live history in browser: <span className="font-mono text-slate-200 tabular-nums">{liveHistoryCount}</span> readings (Demo and Live data are stored separately).
+              Cached live history in browser:{' '}
+              <span className="font-mono text-slate-200 tabular-nums">{liveHistoryCount}</span>{' '}
+              readings (Demo and Live data are stored separately).
             </span>
+
             <button
               type="button"
               onClick={onClearLiveHistory}
@@ -383,10 +422,14 @@ export function SettingsSection({
               Clear cached live history
             </button>
           </div>
+
           <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-700/30 pt-3">
             <span>
-              Demo Mode sample values: <span className="font-mono text-slate-200 tabular-nums">{demoHistoryCount}</span> readings (includes sample alerts and actions).
+              Demo Mode sample values:{' '}
+              <span className="font-mono text-slate-200 tabular-nums">{demoHistoryCount}</span>{' '}
+              readings (includes sample alerts and actions).
             </span>
+
             <div className="flex items-center gap-4">
               <button
                 type="button"
@@ -395,6 +438,7 @@ export function SettingsSection({
               >
                 Reset sample data
               </button>
+
               <button
                 type="button"
                 onClick={onClearDemoValues}
@@ -414,9 +458,11 @@ export function SettingsSection({
           <div>
             <h2 className="text-lg font-semibold text-slate-50">Prototype Status Thresholds</h2>
             <p className="mt-1 text-sm text-slate-400">
-              Readings below &ldquo;Needs attention&rdquo; show Green (Normal). These are configurable example limits, not certified safety values.
+              Readings below &ldquo;Needs attention&rdquo; show Green (Normal). These are configurable
+              example limits, not certified safety values.
             </p>
           </div>
+
           <button
             type="button"
             onClick={() => {
@@ -436,6 +482,7 @@ export function SettingsSection({
             {SENSOR_KEYS.map((key) => {
               const meta = SENSOR_METADATA[key];
               const pair = thresholdDraft[key];
+
               return (
                 <div
                   key={key}
@@ -447,6 +494,7 @@ export function SettingsSection({
                       {meta.module} · {meta.shortUnit}
                     </span>
                   </div>
+
                   <div className="grid grid-cols-2 gap-3">
                     <label className="space-y-1 text-xs">
                       <span className="text-amber-300">Needs attention (≥)</span>
@@ -458,6 +506,7 @@ export function SettingsSection({
                         className="w-full rounded-md border border-slate-700 bg-[#071120] px-2.5 py-2 font-mono text-sm text-slate-100 tabular-nums focus:border-amber-400 focus:outline-none"
                       />
                     </label>
+
                     <label className="space-y-1 text-xs">
                       <span className="text-rose-300">High reading (≥)</span>
                       <input
@@ -496,9 +545,11 @@ export function SettingsSection({
           <div>
             <h2 className="text-lg font-semibold text-slate-50">Event Detection Settings</h2>
             <p className="mt-1 text-sm text-slate-400">
-              Configure sensitivity for sudden MQ-135 spikes and gradual upward trend detection. Recovery uses your Normal / Attention threshold above.
+              Configure sensitivity for sudden MQ-135 spikes and gradual upward trend detection.
+              Recovery uses your Normal / Attention threshold above.
             </p>
           </div>
+
           <button
             type="button"
             onClick={() => {
@@ -518,7 +569,7 @@ export function SettingsSection({
               <span className="text-slate-300">Spike jump (raw)</span>
               <input
                 type="number"
-                min={10}
+                min={8}
                 value={detectionDraft.gasSpikeDelta}
                 onChange={(e) => {
                   setDetectionSaved(false);
@@ -530,6 +581,7 @@ export function SettingsSection({
                 className="w-full rounded-md border border-slate-700 bg-[#071120] px-2.5 py-2 font-mono text-sm text-slate-100 tabular-nums focus:border-cyan-400 focus:outline-none"
               />
             </label>
+
             <label className="space-y-1 text-xs">
               <span className="text-slate-300">Spike jump (%)</span>
               <input
@@ -546,11 +598,12 @@ export function SettingsSection({
                 className="w-full rounded-md border border-slate-700 bg-[#071120] px-2.5 py-2 font-mono text-sm text-slate-100 tabular-nums focus:border-cyan-400 focus:outline-none"
               />
             </label>
+
             <label className="space-y-1 text-xs">
               <span className="text-slate-300">Gradual rise (raw)</span>
               <input
                 type="number"
-                min={15}
+                min={8}
                 value={detectionDraft.gradualGasRise}
                 onChange={(e) => {
                   setDetectionSaved(false);
@@ -562,6 +615,7 @@ export function SettingsSection({
                 className="w-full rounded-md border border-slate-700 bg-[#071120] px-2.5 py-2 font-mono text-sm text-slate-100 tabular-nums focus:border-cyan-400 focus:outline-none"
               />
             </label>
+
             <label className="space-y-1 text-xs">
               <span className="text-slate-300">Min readings</span>
               <input
@@ -579,6 +633,7 @@ export function SettingsSection({
                 className="w-full rounded-md border border-slate-700 bg-[#071120] px-2.5 py-2 font-mono text-sm text-slate-100 tabular-nums focus:border-cyan-400 focus:outline-none"
               />
             </label>
+
             <label className="space-y-1 text-xs">
               <span className="text-slate-300">Trend fit (R² %)</span>
               <input
@@ -597,6 +652,7 @@ export function SettingsSection({
               />
             </label>
           </div>
+
           <button
             type="submit"
             className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg bg-cyan-500 px-4 py-2 text-xs font-semibold text-[#061325] hover:bg-cyan-400 transition-colors"
@@ -611,11 +667,16 @@ export function SettingsSection({
       <section className="rounded-xl border border-slate-700/45 bg-[#0d1d35] p-5 sm:p-6 space-y-5">
         <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
           <div>
-            <h2 className="text-lg font-semibold text-slate-50">Expected Flask Backend API & Storage</h2>
+            <h2 className="text-lg font-semibold text-slate-50">
+              Expected Flask Backend API & Storage
+            </h2>
             <p className="mt-1 text-sm text-slate-400">
-              Existing endpoints handle live ESP32 readings. Optional event/intervention endpoints store <code className="font-mono text-xs text-cyan-300">ECO-EVT-XXXX</code> records persistently in Flask.
+              Existing endpoints handle live ESP32 readings. Optional event/intervention endpoints
+              store <code className="font-mono text-xs text-cyan-300">ECO-EVT-XXXX</code> records
+              persistently in Flask.
             </p>
           </div>
+
           <div className="flex flex-wrap items-center gap-3">
             <label className="inline-flex items-center gap-2 text-xs text-slate-300 cursor-pointer">
               <input
@@ -626,6 +687,7 @@ export function SettingsSection({
               />
               <span>Auto-sync live events</span>
             </label>
+
             <button
               type="button"
               onClick={onSyncEventsNow}
@@ -636,9 +698,7 @@ export function SettingsSection({
           </div>
         </div>
 
-        {syncMessage && (
-          <p className="text-xs text-cyan-300">{syncMessage}</p>
-        )}
+        {syncMessage && <p className="text-xs text-cyan-300">{syncMessage}</p>}
 
         <div className="divide-y divide-slate-700/40 rounded-lg border border-slate-700/45 bg-[#09162a] text-xs">
           <div className="grid grid-cols-1 gap-2 p-4 sm:grid-cols-3">
@@ -647,28 +707,41 @@ export function SettingsSection({
               Used by the ESP32 to send a new reading JSON object to the Flask backend.
             </div>
           </div>
+
           <div className="grid grid-cols-1 gap-2 p-4 sm:grid-cols-3">
             <div className="font-mono font-semibold text-cyan-300">GET /api/latest</div>
             <div className="text-slate-300 sm:col-span-2">
-              Polled by EcoSense every 3 seconds in Live Mode. Returns the most recent reading (optional ISO <code className="font-mono text-slate-200">timestamp</code>).
+              Polled by EcoSense every 3 seconds in Live Mode. Returns the most recent reading
+              (optional ISO <code className="font-mono text-slate-200">timestamp</code>).
             </div>
           </div>
+
           <div className="grid grid-cols-1 gap-2 p-4 sm:grid-cols-3">
             <div className="font-mono font-semibold text-cyan-300">GET /api/history</div>
             <div className="text-slate-300 sm:col-span-2">
-              Returns historical readings array (or <code className="font-mono text-slate-200">{'{ "readings": [...] }'}</code>) used for graphs and event detection.
+              Returns historical readings array (or{' '}
+              <code className="font-mono text-slate-200">{'{ "readings": [...] }'}</code>) used
+              for graphs and event detection.
             </div>
           </div>
+
           <div className="grid grid-cols-1 gap-2 p-4 sm:grid-cols-3">
             <div className="font-mono font-semibold text-sky-300">POST / GET /api/events</div>
             <div className="text-slate-300 sm:col-span-2">
-              Stores and retrieves detected <code className="font-mono text-slate-200">ECO-EVT-XXXX</code> events (upsert by <code className="font-mono text-slate-200">event_id</code> so active events update to recovered).
+              Stores and retrieves detected <code className="font-mono text-slate-200">ECO-EVT-XXXX</code>{' '}
+              events (upsert by <code className="font-mono text-slate-200">event_id</code> so active
+              events update to recovered).
             </div>
           </div>
+
           <div className="grid grid-cols-1 gap-2 p-4 sm:grid-cols-3">
-            <div className="font-mono font-semibold text-sky-300">POST / GET /api/interventions</div>
+            <div className="font-mono font-semibold text-sky-300">
+              POST / GET /api/interventions
+            </div>
             <div className="text-slate-300 sm:col-span-2">
-              Stores and retrieves logged user interventions, linked <code className="font-mono text-slate-200">event_id</code>, and before/after observed reading changes.
+              Stores and retrieves logged user interventions, linked{' '}
+              <code className="font-mono text-slate-200">event_id</code>, and before/after observed
+              reading changes.
             </div>
           </div>
         </div>
@@ -680,6 +753,7 @@ export function SettingsSection({
               {EXAMPLE_JSON}
             </pre>
           </div>
+
           <div className="space-y-2">
             <h3 className="text-xs font-medium text-slate-300">History Array JSON Format</h3>
             <pre className="overflow-x-auto rounded-lg border border-slate-700/45 bg-[#071120] p-4 font-mono text-xs text-cyan-100 leading-relaxed">
@@ -690,7 +764,10 @@ export function SettingsSection({
 
         <div className="space-y-2">
           <div className="flex items-center justify-between gap-2">
-            <h3 className="text-xs font-medium text-slate-300">Recommended SQLite / PostgreSQL Schema</h3>
+            <h3 className="text-xs font-medium text-slate-300">
+              Recommended SQLite / PostgreSQL Schema
+            </h3>
+
             <button
               type="button"
               onClick={handleCopySql}
@@ -700,6 +777,7 @@ export function SettingsSection({
               <span>{copiedSql ? 'Copied' : 'Copy SQL'}</span>
             </button>
           </div>
+
           <pre className="overflow-x-auto rounded-lg border border-slate-700/45 bg-[#071120] p-4 font-mono text-[11px] text-slate-200 leading-relaxed">
             {SQL_SCHEMA_SNIPPET}
           </pre>
@@ -707,7 +785,10 @@ export function SettingsSection({
 
         <div className="space-y-2">
           <div className="flex items-center justify-between gap-2">
-            <h3 className="text-xs font-medium text-slate-300">Minimal Python Flask Reference</h3>
+            <h3 className="text-xs font-medium text-slate-300">
+              Minimal Python Flask Reference
+            </h3>
+
             <button
               type="button"
               onClick={handleCopyFlask}
@@ -717,11 +798,14 @@ export function SettingsSection({
               <span>{copiedFlask ? 'Copied' : 'Copy snippet'}</span>
             </button>
           </div>
+
           <pre className="overflow-x-auto rounded-lg border border-slate-700/45 bg-[#071120] p-4 font-mono text-[11px] text-slate-200 leading-relaxed">
             {FLASK_SNIPPET}
           </pre>
+
           <p className="text-xs text-slate-400">
-            Note: Installing <code className="font-mono text-slate-300">flask-cors</code> is required so the browser allows requests from EcoSense to the Flask laptop IP.
+            Note: Installing <code className="font-mono text-slate-300">flask-cors</code> is
+            required so the browser allows requests from EcoSense to the Flask laptop IP.
           </p>
         </div>
       </section>
