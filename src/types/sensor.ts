@@ -6,9 +6,47 @@ export type AppMode = 'demo' | 'live';
 
 export type ConnectionState = 'connected' | 'disconnected' | 'demo';
 
-export type ActiveTab = 'overview' | 'history' | 'awareness' | 'alerts' | 'settings';
+export type ActiveTab =
+  | 'overview'
+  | 'history'
+  | 'analysis'
+  | 'awareness'
+  | 'alerts'
+  | 'settings';
 
-export type DemoPreset = 'normal' | 'warm' | 'elevated';
+export type DemoPreset = 'normal' | 'warm' | 'elevated' | 'spike' | 'gradual' | 'recovering';
+
+export type InterventionActionType =
+  | 'opened_windows'
+  | 'fan_exhaust'
+  | 'moved_source'
+  | 'cooled_room'
+  | 'reduced_noise'
+  | 'custom';
+
+export interface InterventionRecord {
+  id: string;
+  actionType: InterventionActionType;
+  label: string;
+  targetSensor: SensorKey;
+  timestamp: string; // ISO string when action was taken
+  notes?: string;
+  eventId?: string;
+  source: AppMode;
+}
+
+export const INTERVENTION_OPTIONS: {
+  id: InterventionActionType;
+  label: string;
+  defaultSensor: SensorKey;
+}[] = [
+  { id: 'opened_windows', label: 'Opened windows', defaultSensor: 'gas' },
+  { id: 'fan_exhaust', label: 'Turned on fan / exhaust', defaultSensor: 'gas' },
+  { id: 'moved_source', label: 'Moved away from source', defaultSensor: 'gas' },
+  { id: 'cooled_room', label: 'Turned on cooling / AC', defaultSensor: 'temperature' },
+  { id: 'reduced_noise', label: 'Reduced nearby noise', defaultSensor: 'noise' },
+  { id: 'custom', label: 'Custom action', defaultSensor: 'gas' },
+];
 
 export interface SensorReading {
   id: string;

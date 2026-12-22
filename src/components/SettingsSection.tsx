@@ -23,6 +23,9 @@ interface SettingsSectionProps {
   onTestConnection: (url: string) => Promise<ConnectionTestResult>;
   onClearLiveHistory: () => void;
   liveHistoryCount: number;
+  onClearDemoValues: () => void;
+  onResetDemoValues: () => void;
+  demoHistoryCount: number;
 }
 
 const EXAMPLE_JSON = `{
@@ -88,6 +91,9 @@ export function SettingsSection({
   onTestConnection,
   onClearLiveHistory,
   liveHistoryCount,
+  onClearDemoValues,
+  onResetDemoValues,
+  demoHistoryCount,
 }: SettingsSectionProps) {
   const [urlDraft, setUrlDraft] = useState(backendUrl);
   const [urlSaved, setUrlSaved] = useState(false);
@@ -273,18 +279,42 @@ export function SettingsSection({
           </div>
         )}
 
-        <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-700/40 pt-4 text-xs text-slate-400">
-          <span>
-            Cached live history in browser: <span className="font-mono text-slate-200 tabular-nums">{liveHistoryCount}</span> readings (Demo and Live data are stored separately).
-          </span>
-          <button
-            type="button"
-            onClick={onClearLiveHistory}
-            disabled={liveHistoryCount === 0}
-            className="text-xs font-medium text-slate-300 hover:text-rose-300 disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
-          >
-            Clear cached live history
-          </button>
+        <div className="space-y-3 border-t border-slate-700/40 pt-4 text-xs text-slate-400">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <span>
+              Cached live history in browser: <span className="font-mono text-slate-200 tabular-nums">{liveHistoryCount}</span> readings (Demo and Live data are stored separately).
+            </span>
+            <button
+              type="button"
+              onClick={onClearLiveHistory}
+              disabled={liveHistoryCount === 0}
+              className="text-xs font-medium text-slate-300 hover:text-rose-300 disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
+            >
+              Clear cached live history
+            </button>
+          </div>
+          <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-700/30 pt-3">
+            <span>
+              Demo Mode sample values: <span className="font-mono text-slate-200 tabular-nums">{demoHistoryCount}</span> readings (includes sample alerts and actions).
+            </span>
+            <div className="flex items-center gap-4">
+              <button
+                type="button"
+                onClick={onResetDemoValues}
+                className="text-xs font-medium text-cyan-300 hover:text-cyan-200 transition-colors"
+              >
+                Reset sample data
+              </button>
+              <button
+                type="button"
+                onClick={onClearDemoValues}
+                disabled={demoHistoryCount === 0}
+                className="text-xs font-medium text-slate-300 hover:text-rose-300 disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
+              >
+                Clear demo values
+              </button>
+            </div>
+          </div>
         </div>
       </section>
 

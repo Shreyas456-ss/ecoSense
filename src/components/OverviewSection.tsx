@@ -24,6 +24,7 @@ import {
   getOverallStatus,
   getStatusDescription,
 } from '../utils/evaluation';
+import { formatDuration, type AnalyticsSummary } from '../utils/eventAnalytics';
 import { StatusIndicator, getStatusDotBg, getStatusSurfaceClass } from './StatusIndicator';
 
 interface OverviewSectionProps {
@@ -31,6 +32,7 @@ interface OverviewSectionProps {
   reading: SensorReading | null;
   thresholds: ThresholdConfig;
   lastUpdated: string | null;
+  analytics: AnalyticsSummary;
   onNavigate: (tab: ActiveTab) => void;
 }
 
@@ -98,6 +100,7 @@ export function OverviewSection({
   reading,
   thresholds,
   lastUpdated,
+  analytics,
   onNavigate,
 }: OverviewSectionProps) {
   const overallStatus = getOverallStatus(reading, thresholds);
@@ -191,6 +194,56 @@ export function OverviewSection({
             </article>
           );
         })}
+      </section>
+
+      {/* Event Intelligence Quick Summary */}
+      <section
+        aria-label="Event intelligence summary"
+        className="rounded-xl border border-slate-700/45 bg-[#0d1d35] p-5"
+      >
+        <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between border-b border-slate-700/40 pb-3.5">
+          <div>
+            <h2 className="text-sm font-semibold text-slate-100">Event Intelligence</h2>
+            <p className="text-xs text-slate-400 mt-0.5">
+              Latest fingerprint, spike and gradual trend detection, recovery, and action verification.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => onNavigate('analysis')}
+            className="inline-flex items-center gap-1 text-xs font-medium text-cyan-300 transition-colors hover:text-cyan-200 whitespace-nowrap shrink-0 w-fit"
+          >
+            <span>Open full analysis</span>
+            <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
+          </button>
+        </div>
+
+        <div className="mt-4 grid grid-cols-2 gap-4 lg:grid-cols-4">
+          <div className="space-y-0.5">
+            <span className="block text-[11px] text-slate-400">Latest fingerprint</span>
+            <span className="block text-sm font-medium text-slate-100 truncate">
+              {analytics.episodes[0]?.fingerprint.name ?? 'None detected'}
+            </span>
+          </div>
+          <div className="space-y-0.5">
+            <span className="block text-[11px] text-slate-400">Spikes / Gradual rises</span>
+            <span className="block font-mono text-sm font-medium text-slate-100 tabular-nums">
+              {analytics.spikes.length} spikes · {analytics.gradualTrends.length} trends
+            </span>
+          </div>
+          <div className="space-y-0.5">
+            <span className="block text-[11px] text-slate-400">Avg recovery time</span>
+            <span className="block font-mono text-sm font-medium text-slate-100 tabular-nums">
+              {formatDuration(analytics.avgRecoverySeconds)}
+            </span>
+          </div>
+          <div className="space-y-0.5">
+            <span className="block text-[11px] text-slate-400">Verified interventions</span>
+            <span className="block font-mono text-sm font-medium text-emerald-300 tabular-nums">
+              {analytics.effectiveInterventionsCount} / {analytics.interventions.length} effective
+            </span>
+          </div>
+        </div>
       </section>
 
       {/* Bottom 2-column summary: Guidance preview + Prototype notice */}

@@ -9,7 +9,7 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
-import { Download, RefreshCw, RotateCcw } from 'lucide-react';
+import { Download, RefreshCw, RotateCcw, Trash2 } from 'lucide-react';
 import {
   SENSOR_KEYS,
   SENSOR_METADATA,
@@ -35,6 +35,7 @@ interface HistorySectionProps {
   historyFetchNote: string | null;
   onFetchBackendHistory: () => void;
   onResetDemoHistory: () => void;
+  onClearDemoValues: () => void;
   onExportCsv: () => void;
   onSwitchToDemo: () => void;
 }
@@ -79,6 +80,7 @@ export function HistorySection({
   historyFetchNote,
   onFetchBackendHistory,
   onResetDemoHistory,
+  onClearDemoValues,
   onExportCsv,
   onSwitchToDemo,
 }: HistorySectionProps) {
@@ -171,14 +173,25 @@ export function HistorySection({
               <span>Fetch /api/history</span>
             </button>
           ) : (
-            <button
-              type="button"
-              onClick={onResetDemoHistory}
-              className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-slate-700/70 bg-slate-800/60 px-3 py-1.5 text-xs font-medium text-slate-200 transition-colors hover:bg-slate-700/70 whitespace-nowrap"
-            >
-              <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>Reset sample data</span>
-            </button>
+            <>
+              <button
+                type="button"
+                onClick={onResetDemoHistory}
+                className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-slate-700/70 bg-slate-800/60 px-3 py-1.5 text-xs font-medium text-slate-200 transition-colors hover:bg-slate-700/70 whitespace-nowrap"
+              >
+                <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Reset sample data</span>
+              </button>
+              <button
+                type="button"
+                onClick={onClearDemoValues}
+                disabled={history.length === 0}
+                className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-slate-700/70 px-3 py-1.5 text-xs font-medium text-slate-300 transition-colors hover:border-rose-500/40 hover:text-rose-300 disabled:cursor-not-allowed disabled:opacity-40 whitespace-nowrap"
+              >
+                <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Clear demo values</span>
+              </button>
+            </>
           )}
         </div>
       </div>

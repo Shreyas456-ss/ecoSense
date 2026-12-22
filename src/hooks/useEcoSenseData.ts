@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   DEFAULT_BACKEND_URL,
   DEFAULT_THRESHOLDS,
+  INTERVENTION_OPTIONS,
   POLL_INTERVAL_MS,
   SENSOR_KEYS,
   SENSOR_METADATA,
@@ -9,6 +10,9 @@ import {
   type AppMode,
   type ConnectionState,
   type DemoPreset,
+  type InterventionActionType,
+  type InterventionRecord,
+  type SensorKey,
   type SensorReading,
   type ThresholdConfig,
 } from '../types/sensor';
@@ -18,6 +22,7 @@ import {
   normalizeBackendUrl,
   parseBackendReading,
 } from '../utils/evaluation';
+import { runEventAnalytics } from '../utils/eventAnalytics';
 
 const STORAGE_KEYS = {
   mode: 'ecosense_mode_v1',
@@ -26,10 +31,13 @@ const STORAGE_KEYS = {
   demoAlerts: 'ecosense_demo_alerts_v1',
   liveAlerts: 'ecosense_live_alerts_v1',
   liveHistory: 'ecosense_live_history_v1',
+  demoInterventions: 'ecosense_demo_interventions_v1',
+  liveInterventions: 'ecosense_live_interventions_v1',
 };
 
 const MAX_HISTORY_POINTS = 300;
 const MAX_ALERTS = 150;
+const MAX_INTERVENTIONS = 100;
 // Avoid flooding alert log while a sensor stays continuously elevated
 const ALERT_COOLDOWN_MS = 20_000;
 
@@ -88,6 +96,15 @@ export interface ConnectionTestResult {
   sample?: SensorReading | null;
 }
 
+export interface LogInterventionInput {
+  actionType: InterventionActionType;
+  customLabel?: string;
+  targetSensor?: SensorKey;
+  timestampIso?: string;
+  notes?: string;
+  eventId?: string;
+}
+
 export function useEcoSenseData() {
   const [mode, setModeState] = useState<AppMode>(() => {
     const saved = readStorage<string>(STORAGE_KEYS.mode, 'demo');
@@ -109,14 +126,26 @@ export function useEcoSenseData() {
     };
   });
 
+  // Initialize Demo Mode history & sample intervention together so timestamps match accurately
+  const initialDemoSeedRef = useRef<ReturnType<typeof createInitialDemoHistory> | null>(null);
+  if (!initialDemoSeedRef.current) {
+    initialDemoSeedRef.current = createInitialDemoHistory(36);
+  }
+
   // Demo Mode state (strictly isolated from Live Mode)
-  const [demoHistory, setDemoHistory] = useState<SensorReading[]>(() => createInitialDemoHistory(24));
+  const [demoHistory, setDemoHistory] = useState<SensorReading[]>(
+    () => initialDemoSeedRef.current!.readings
+  );
   const [demoPreset, setDemoPreset] = useState<DemoPreset>('normal');
   const [demoPaused, setDemoPaused] = useState(false);
   const [demoAlerts, setDemoAlerts] = useState<AlertEvent[]>(() => {
     const saved = readStorage<AlertEvent[] | null>(STORAGE_KEYS.demoAlerts, null);
     return saved && Array.isArray(saved) ? saved : [];
   });
+  // Always align demo interventions to the freshly generated demo timeline on load
+  const [demoInterventions, setDemoInterventions] = useState<InterventionRecord[]>(
+    () => initialDemoSeedRef.current!.sampleInterventions
+  );
 
   // Live Mode state (strictly isolated from Demo Mode)
   const [liveHistory, setLiveHistory] = useState<SensorReading[]>(() => {
@@ -126,6 +155,10 @@ export function useEcoSenseData() {
   const [liveLatest, setLiveLatest] = useState<SensorReading | null>(null);
   const [liveAlerts, setLiveAlerts] = useState<AlertEvent[]>(() => {
     const saved = readStorage<AlertEvent[] | null>(STORAGE_KEYS.liveAlerts, null);
+    return saved && Array.isArray(saved) ? saved : [];
+  });
+  const [liveInterventions, setLiveInterventions] = useState<InterventionRecord[]>(() => {
+    const saved = readStorage<InterventionRecord[] | null>(STORAGE_KEYS.liveInterventions, null);
     return saved && Array.isArray(saved) ? saved : [];
   });
   const [liveConnected, setLiveConnected] = useState(false);
@@ -242,13 +275,88 @@ export function useEcoSenseData() {
   }, [mode]);
 
   const clearDemoAndRegenerate = useCallback(() => {
-    const fresh = createInitialDemoHistory(24);
-    setDemoHistory(fresh);
-    const seeded = buildInitialDemoAlerts(fresh, thresholds);
+    const fresh = createInitialDemoHistory(36);
+    setDemoHistory(fresh.readings);
+    setDemoInterventions(fresh.sampleInterventions);
+    writeStorage(STORAGE_KEYS.demoInterventions, fresh.sampleInterventions);
+    const seeded = buildInitialDemoAlerts(fresh.readings, thresholds);
     setDemoAlerts(seeded);
     writeStorage(STORAGE_KEYS.demoAlerts, seeded);
     setDemoPreset('normal');
+    setDemoPaused(false);
   }, [thresholds]);
+
+  const clearDemoValues = useCallback(() => {
+    setDemoHistory([]);
+    setDemoAlerts([]);
+    setDemoInterventions([]);
+    setDemoPaused(true);
+    writeStorage(STORAGE_KEYS.demoAlerts, []);
+    writeStorage(STORAGE_KEYS.demoInterventions, []);
+    Object.keys(lastAlertTrackerRef.current).forEach((key) => {
+      if (key.startsWith('demo:')) {
+        delete lastAlertTrackerRef.current[key];
+      }
+    });
+  }, []);
+
+  const logIntervention = useCallback(
+    (input: LogInterventionInput) => {
+      const option = INTERVENTION_OPTIONS.find((o) => o.id === input.actionType);
+      const label =
+        input.actionType === 'custom' && input.customLabel?.trim()
+          ? input.customLabel.trim()
+          : option?.label ?? 'Action logged';
+      const targetSensor = input.targetSensor ?? option?.defaultSensor ?? 'gas';
+      const ts = input.timestampIso ?? new Date().toISOString();
+
+      const record: InterventionRecord = {
+        id: `${mode}-int-${ts}-${Math.random().toString(36).slice(2, 6)}`,
+        actionType: input.actionType,
+        label,
+        targetSensor,
+        timestamp: ts,
+        notes: input.notes?.trim() || undefined,
+        eventId: input.eventId,
+        source: mode,
+      };
+
+      if (mode === 'demo') {
+        setDemoInterventions((prev) => {
+          const next = [record, ...prev].slice(0, MAX_INTERVENTIONS);
+          writeStorage(STORAGE_KEYS.demoInterventions, next);
+          return next;
+        });
+      } else {
+        setLiveInterventions((prev) => {
+          const next = [record, ...prev].slice(0, MAX_INTERVENTIONS);
+          writeStorage(STORAGE_KEYS.liveInterventions, next);
+          return next;
+        });
+      }
+      return record;
+    },
+    [mode]
+  );
+
+  const deleteIntervention = useCallback(
+    (id: string) => {
+      if (mode === 'demo') {
+        setDemoInterventions((prev) => {
+          const next = prev.filter((item) => item.id !== id);
+          writeStorage(STORAGE_KEYS.demoInterventions, next);
+          return next;
+        });
+      } else {
+        setLiveInterventions((prev) => {
+          const next = prev.filter((item) => item.id !== id);
+          writeStorage(STORAGE_KEYS.liveInterventions, next);
+          return next;
+        });
+      }
+    },
+    [mode]
+  );
 
   // Demo Mode interval (matches 3s live cadence)
   useEffect(() => {
@@ -473,8 +581,16 @@ export function useEcoSenseData() {
 
   const activeHistory: SensorReading[] = mode === 'demo' ? demoHistory : liveHistory;
   const activeAlerts: AlertEvent[] = mode === 'demo' ? demoAlerts : liveAlerts;
+  const activeInterventions: InterventionRecord[] =
+    mode === 'demo' ? demoInterventions : liveInterventions;
   const lastUpdated: string | null =
     mode === 'demo' ? currentReading?.timestamp ?? null : liveLastUpdated;
+
+  // Run all 5 analytics features live over the active mode's strictly isolated history
+  const analytics = useMemo(
+    () => runEventAnalytics(activeHistory, thresholds, activeInterventions),
+    [activeHistory, thresholds, activeInterventions]
+  );
 
   const clearLiveHistory = useCallback(() => {
     setLiveHistory([]);
@@ -493,8 +609,11 @@ export function useEcoSenseData() {
     resetThresholds,
     currentReading,
     activeHistory,
+    demoHistoryCount: demoHistory.length,
     liveHistoryCount: liveHistory.length,
     activeAlerts,
+    activeInterventions,
+    analytics,
     lastUpdated,
     liveError,
     isPollingNow,
@@ -505,10 +624,13 @@ export function useEcoSenseData() {
     testBackendConnection,
     clearCurrentAlerts,
     clearLiveHistory,
+    logIntervention,
+    deleteIntervention,
     demoPreset,
     setDemoPreset,
     demoPaused,
     setDemoPaused,
     clearDemoAndRegenerate,
+    clearDemoValues,
   };
 }

@@ -6,10 +6,12 @@ import {
   Play,
   RefreshCw,
   Settings as SettingsIcon,
+  Trash2,
   Wifi,
   WifiOff,
 } from 'lucide-react';
 import { AlertsSection } from './components/AlertsSection';
+import { AnalysisSection } from './components/AnalysisSection';
 import { AwarenessSection } from './components/AwarenessSection';
 import { Header, MobileNavBar } from './components/Header';
 import { HistorySection } from './components/HistorySection';
@@ -78,6 +80,16 @@ export default function App() {
     } else {
       showToast('No readings available to export yet.');
     }
+  };
+
+  const handleClearDemoValues = () => {
+    eco.clearDemoValues();
+    showToast('Cleared all demo readings, alerts, and actions. Demo stream paused.');
+  };
+
+  const handleResetDemoValues = () => {
+    eco.clearDemoAndRegenerate();
+    showToast('Loaded fresh sample demo timeline.');
   };
 
   return (
@@ -157,6 +169,9 @@ export default function App() {
                   className="min-h-[34px] rounded-lg border border-slate-700/70 bg-[#0b192f] px-2.5 py-1.5 text-xs text-slate-200 focus:border-cyan-400 focus:outline-none"
                 >
                   <option value="normal">Sample: Typical</option>
+                  <option value="spike">Sample: Sudden spike</option>
+                  <option value="gradual">Sample: Gradual rise</option>
+                  <option value="recovering">Sample: Recovering</option>
                   <option value="warm">Sample: Attention</option>
                   <option value="elevated">Sample: High reading</option>
                 </select>
@@ -176,6 +191,15 @@ export default function App() {
                       <span>Pause</span>
                     </>
                   )}
+                </button>
+                <button
+                  type="button"
+                  onClick={handleClearDemoValues}
+                  disabled={eco.demoHistoryCount === 0}
+                  className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border border-slate-700/70 bg-[#0b192f] px-3 py-1.5 text-xs font-medium text-slate-300 hover:border-rose-500/40 hover:text-rose-300 disabled:cursor-not-allowed disabled:opacity-40 transition-colors whitespace-nowrap"
+                >
+                  <Trash2 className="h-3 w-3" aria-hidden="true" />
+                  <span>Clear demo</span>
                 </button>
               </>
             ) : (
@@ -235,7 +259,22 @@ export default function App() {
             reading={eco.currentReading}
             thresholds={eco.thresholds}
             lastUpdated={eco.lastUpdated}
+            analytics={eco.analytics}
             onNavigate={setActiveTab}
+          />
+        )}
+
+        {activeTab === 'analysis' && (
+          <AnalysisSection
+            mode={eco.mode}
+            history={eco.activeHistory}
+            thresholds={eco.thresholds}
+            analytics={eco.analytics}
+            onLogIntervention={eco.logIntervention}
+            onDeleteIntervention={eco.deleteIntervention}
+            onResetDemoData={handleResetDemoValues}
+            onClearDemoValues={handleClearDemoValues}
+            onSwitchToDemo={() => eco.setMode('demo')}
           />
         )}
 
@@ -247,7 +286,8 @@ export default function App() {
             isFetchingHistory={eco.isFetchingHistory}
             historyFetchNote={eco.historyFetchNote}
             onFetchBackendHistory={eco.fetchLiveHistory}
-            onResetDemoHistory={eco.clearDemoAndRegenerate}
+            onResetDemoHistory={handleResetDemoValues}
+            onClearDemoValues={handleClearDemoValues}
             onExportCsv={handleExportCsv}
             onSwitchToDemo={() => eco.setMode('demo')}
           />
@@ -281,6 +321,9 @@ export default function App() {
             onTestConnection={eco.testBackendConnection}
             onClearLiveHistory={eco.clearLiveHistory}
             liveHistoryCount={eco.liveHistoryCount}
+            onClearDemoValues={handleClearDemoValues}
+            onResetDemoValues={handleResetDemoValues}
+            demoHistoryCount={eco.demoHistoryCount}
           />
         )}
       </main>
