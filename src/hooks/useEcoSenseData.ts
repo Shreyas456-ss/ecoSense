@@ -1,9 +1,9 @@
+
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   DEFAULT_BACKEND_URL,
   DEFAULT_THRESHOLDS,
   INTERVENTION_OPTIONS,
-  POLL_INTERVAL_MS,
   SENSOR_KEYS,
   SENSOR_METADATA,
   type AlertEvent,
@@ -358,7 +358,7 @@ export function useEcoSenseData() {
     [mode]
   );
 
-  // Demo Mode interval (matches 3s live cadence)
+  // Demo Mode interval: every 2 seconds
   useEffect(() => {
     if (mode !== 'demo' || demoPaused) return;
     const timer = window.setInterval(() => {
@@ -368,12 +368,12 @@ export function useEcoSenseData() {
         recordAlertsForReading(nextReading, thresholds);
         return [...prev, nextReading].slice(-MAX_HISTORY_POINTS);
       });
-    }, POLL_INTERVAL_MS);
+    }, 2000);
 
     return () => window.clearInterval(timer);
   }, [mode, demoPaused, demoPreset, thresholds, recordAlertsForReading]);
 
-  // Live Mode GET /api/latest polling
+  // Live Mode GET /api/latest
   const fetchLiveLatest = useCallback(async () => {
     const base = normalizeBackendUrl(backendUrl);
     if (!base) {
@@ -513,11 +513,11 @@ export function useEcoSenseData() {
     }
   }, [backendUrl]);
 
-  // Trigger Live polling every 3 seconds when in Live Mode
+  // Trigger Live polling every 2 seconds when in Live Mode
   useEffect(() => {
     if (mode !== 'live') return;
     fetchLiveLatest();
-    const timer = window.setInterval(fetchLiveLatest, POLL_INTERVAL_MS);
+    const timer = window.setInterval(fetchLiveLatest, 2000);
     return () => window.clearInterval(timer);
   }, [mode, fetchLiveLatest]);
 
