@@ -318,6 +318,13 @@ export default function App() {
             thresholds={eco.thresholds}
             onSaveThresholds={eco.setThresholds}
             onResetThresholds={eco.resetThresholds}
+            detectionConfig={eco.detectionConfig}
+            onSaveDetectionConfig={eco.setDetectionConfig}
+            onResetDetectionConfig={eco.resetDetectionConfig}
+            eventSyncEnabled={eco.eventSyncEnabled}
+            onToggleEventSync={eco.setEventSyncEnabled}
+            syncMessage={eco.syncMessage}
+            onSyncEventsNow={eco.syncEventsToBackend}
             onTestConnection={eco.testBackendConnection}
             onClearLiveHistory={eco.clearLiveHistory}
             liveHistoryCount={eco.liveHistoryCount}

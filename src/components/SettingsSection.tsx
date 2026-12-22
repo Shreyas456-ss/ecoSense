@@ -2,11 +2,13 @@ import { useEffect, useState } from 'react';
 import { Check, CheckCircle2, Copy, Plug, RotateCcw, Save, XCircle } from 'lucide-react';
 import {
   DEFAULT_BACKEND_URL,
+  DEFAULT_DETECTION_CONFIG,
   DEFAULT_THRESHOLDS,
   POLL_INTERVAL_MS,
   SENSOR_KEYS,
   SENSOR_METADATA,
   type AppMode,
+  type EventDetectionConfig,
   type SensorKey,
   type ThresholdConfig,
 } from '../types/sensor';
@@ -20,6 +22,13 @@ interface SettingsSectionProps {
   thresholds: ThresholdConfig;
   onSaveThresholds: (next: ThresholdConfig) => void;
   onResetThresholds: () => void;
+  detectionConfig: EventDetectionConfig;
+  onSaveDetectionConfig: (next: EventDetectionConfig) => void;
+  onResetDetectionConfig: () => void;
+  eventSyncEnabled: boolean;
+  onToggleEventSync: (enabled: boolean) => void;
+  syncMessage: string | null;
+  onSyncEventsNow: () => void;
   onTestConnection: (url: string) => Promise<ConnectionTestResult>;
   onClearLiveHistory: () => void;
   liveHistoryCount: number;
@@ -80,6 +89,49 @@ def get_history():
 if __name__ == "__main__":
     app.run(host="0.0.0.0", port=5000)`;
 
+const SQL_SCHEMA_SNIPPET = `CREATE TABLE sensor_readings (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  temperature REAL,
+  humidity REAL,
+  gas REAL,
+  noise REAL,
+  recorded_at TEXT NOT NULL
+);
+
+CREATE TABLE pollution_events (
+  event_id TEXT PRIMARY KEY,          -- e.g. ECO-EVT-0001
+  event_type TEXT NOT NULL,           -- Sudden spike | Gradual increase | Mixed onset
+  primary_sensor TEXT NOT NULL,
+  detected_at TEXT NOT NULL,
+  peak_at TEXT NOT NULL,
+  recovered_at TEXT,                  -- NULL while Active
+  initial_reading REAL,
+  peak_reading REAL,
+  rate_per_minute REAL,
+  percent_change REAL,
+  duration_seconds INTEGER,
+  recovery_duration_seconds INTEGER,
+  recovery_pattern TEXT,
+  status TEXT NOT NULL,               -- active | recovered
+  fingerprint_name TEXT,
+  explanation TEXT
+);
+
+CREATE TABLE interventions (
+  id TEXT PRIMARY KEY,
+  event_id TEXT REFERENCES pollution_events(event_id),
+  action_type TEXT NOT NULL,
+  description TEXT NOT NULL,
+  notes TEXT,
+  target_sensor TEXT NOT NULL,
+  recorded_at TEXT NOT NULL,
+  pre_baseline REAL,
+  post_value REAL,
+  observed_change REAL,
+  percent_change REAL,
+  outcome TEXT                        -- Observed decrease | Remained similar | etc.
+);`;
+
 export function SettingsSection({
   mode,
   onChangeMode,
@@ -88,6 +140,13 @@ export function SettingsSection({
   thresholds,
   onSaveThresholds,
   onResetThresholds,
+  detectionConfig,
+  onSaveDetectionConfig,
+  onResetDetectionConfig,
+  eventSyncEnabled,
+  onToggleEventSync,
+  syncMessage,
+  onSyncEventsNow,
   onTestConnection,
   onClearLiveHistory,
   liveHistoryCount,
@@ -104,7 +163,11 @@ export function SettingsSection({
   const [thresholdError, setThresholdError] = useState<string | null>(null);
   const [thresholdSaved, setThresholdSaved] = useState(false);
 
+  const [detectionDraft, setDetectionDraft] = useState<EventDetectionConfig>(detectionConfig);
+  const [detectionSaved, setDetectionSaved] = useState(false);
+
   const [copiedFlask, setCopiedFlask] = useState(false);
+  const [copiedSql, setCopiedSql] = useState(false);
 
   useEffect(() => {
     setUrlDraft(backendUrl);
@@ -113,6 +176,10 @@ export function SettingsSection({
   useEffect(() => {
     setThresholdDraft(thresholds);
   }, [thresholds]);
+
+  useEffect(() => {
+    setDetectionDraft(detectionConfig);
+  }, [detectionConfig]);
 
   const handleSaveUrl = (e: React.FormEvent) => {
     e.preventDefault();
@@ -167,6 +234,29 @@ export function SettingsSection({
     } catch {
       // Clipboard API may be blocked in restricted contexts
     }
+  };
+
+  const handleCopySql = async () => {
+    try {
+      await navigator.clipboard.writeText(SQL_SCHEMA_SNIPPET);
+      setCopiedSql(true);
+      window.setTimeout(() => setCopiedSql(false), 2000);
+    } catch {
+      // Clipboard API may be blocked in restricted contexts
+    }
+  };
+
+  const handleSaveDetection = (e: React.FormEvent) => {
+    e.preventDefault();
+    onSaveDetectionConfig({
+      gasSpikeDelta: Math.max(10, detectionDraft.gasSpikeDelta),
+      gasSpikePercent: Math.max(5, detectionDraft.gasSpikePercent),
+      gradualGasRise: Math.max(15, detectionDraft.gradualGasRise),
+      gradualMinReadings: Math.max(4, Math.min(12, Math.round(detectionDraft.gradualMinReadings))),
+      gradualMinFitPct: Math.max(20, Math.min(95, Math.round(detectionDraft.gradualMinFitPct))),
+    });
+    setDetectionSaved(true);
+    window.setTimeout(() => setDetectionSaved(false), 2000);
   };
 
   return (
@@ -400,14 +490,155 @@ export function SettingsSection({
         </form>
       </section>
 
-      {/* Backend API Contract Reference */}
+      {/* Event Detection Thresholds */}
       <section className="rounded-xl border border-slate-700/45 bg-[#0d1d35] p-5 sm:p-6 space-y-5">
-        <div>
-          <h2 className="text-lg font-semibold text-slate-50">Expected Flask Backend API</h2>
-          <p className="mt-1 text-sm text-slate-400">
-            This frontend is ready to connect directly to these endpoints once your teammate&apos;s laptop runs Flask.
-          </p>
+        <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+          <div>
+            <h2 className="text-lg font-semibold text-slate-50">Event Detection Settings</h2>
+            <p className="mt-1 text-sm text-slate-400">
+              Configure sensitivity for sudden MQ-135 spikes and gradual upward trend detection. Recovery uses your Normal / Attention threshold above.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              onResetDetectionConfig();
+              setDetectionDraft(DEFAULT_DETECTION_CONFIG);
+            }}
+            className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-slate-700 px-3 py-1.5 text-xs font-medium text-slate-300 hover:bg-slate-800 transition-colors whitespace-nowrap w-fit"
+          >
+            <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>Reset defaults</span>
+          </button>
         </div>
+
+        <form onSubmit={handleSaveDetection} className="space-y-4">
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-5">
+            <label className="space-y-1 text-xs">
+              <span className="text-slate-300">Spike jump (raw)</span>
+              <input
+                type="number"
+                min={10}
+                value={detectionDraft.gasSpikeDelta}
+                onChange={(e) => {
+                  setDetectionSaved(false);
+                  setDetectionDraft((prev) => ({
+                    ...prev,
+                    gasSpikeDelta: Number(e.target.value) || 0,
+                  }));
+                }}
+                className="w-full rounded-md border border-slate-700 bg-[#071120] px-2.5 py-2 font-mono text-sm text-slate-100 tabular-nums focus:border-cyan-400 focus:outline-none"
+              />
+            </label>
+            <label className="space-y-1 text-xs">
+              <span className="text-slate-300">Spike jump (%)</span>
+              <input
+                type="number"
+                min={5}
+                value={detectionDraft.gasSpikePercent}
+                onChange={(e) => {
+                  setDetectionSaved(false);
+                  setDetectionDraft((prev) => ({
+                    ...prev,
+                    gasSpikePercent: Number(e.target.value) || 0,
+                  }));
+                }}
+                className="w-full rounded-md border border-slate-700 bg-[#071120] px-2.5 py-2 font-mono text-sm text-slate-100 tabular-nums focus:border-cyan-400 focus:outline-none"
+              />
+            </label>
+            <label className="space-y-1 text-xs">
+              <span className="text-slate-300">Gradual rise (raw)</span>
+              <input
+                type="number"
+                min={15}
+                value={detectionDraft.gradualGasRise}
+                onChange={(e) => {
+                  setDetectionSaved(false);
+                  setDetectionDraft((prev) => ({
+                    ...prev,
+                    gradualGasRise: Number(e.target.value) || 0,
+                  }));
+                }}
+                className="w-full rounded-md border border-slate-700 bg-[#071120] px-2.5 py-2 font-mono text-sm text-slate-100 tabular-nums focus:border-cyan-400 focus:outline-none"
+              />
+            </label>
+            <label className="space-y-1 text-xs">
+              <span className="text-slate-300">Min readings</span>
+              <input
+                type="number"
+                min={4}
+                max={12}
+                value={detectionDraft.gradualMinReadings}
+                onChange={(e) => {
+                  setDetectionSaved(false);
+                  setDetectionDraft((prev) => ({
+                    ...prev,
+                    gradualMinReadings: Number(e.target.value) || 6,
+                  }));
+                }}
+                className="w-full rounded-md border border-slate-700 bg-[#071120] px-2.5 py-2 font-mono text-sm text-slate-100 tabular-nums focus:border-cyan-400 focus:outline-none"
+              />
+            </label>
+            <label className="space-y-1 text-xs">
+              <span className="text-slate-300">Trend fit (R² %)</span>
+              <input
+                type="number"
+                min={20}
+                max={95}
+                value={detectionDraft.gradualMinFitPct}
+                onChange={(e) => {
+                  setDetectionSaved(false);
+                  setDetectionDraft((prev) => ({
+                    ...prev,
+                    gradualMinFitPct: Number(e.target.value) || 58,
+                  }));
+                }}
+                className="w-full rounded-md border border-slate-700 bg-[#071120] px-2.5 py-2 font-mono text-sm text-slate-100 tabular-nums focus:border-cyan-400 focus:outline-none"
+              />
+            </label>
+          </div>
+          <button
+            type="submit"
+            className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg bg-cyan-500 px-4 py-2 text-xs font-semibold text-[#061325] hover:bg-cyan-400 transition-colors"
+          >
+            {detectionSaved ? <Check className="h-3.5 w-3.5" /> : <Save className="h-3.5 w-3.5" />}
+            <span>{detectionSaved ? 'Detection settings saved' : 'Save detection settings'}</span>
+          </button>
+        </form>
+      </section>
+
+      {/* Backend API Contract & Database Schema Reference */}
+      <section className="rounded-xl border border-slate-700/45 bg-[#0d1d35] p-5 sm:p-6 space-y-5">
+        <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+          <div>
+            <h2 className="text-lg font-semibold text-slate-50">Expected Flask Backend API & Storage</h2>
+            <p className="mt-1 text-sm text-slate-400">
+              Existing endpoints handle live ESP32 readings. Optional event/intervention endpoints store <code className="font-mono text-xs text-cyan-300">ECO-EVT-XXXX</code> records persistently in Flask.
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-3">
+            <label className="inline-flex items-center gap-2 text-xs text-slate-300 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={eventSyncEnabled}
+                onChange={(e) => onToggleEventSync(e.target.checked)}
+                className="h-4 w-4 rounded border-slate-600 bg-[#071120] text-cyan-500 focus:ring-cyan-400"
+              />
+              <span>Auto-sync live events</span>
+            </label>
+            <button
+              type="button"
+              onClick={onSyncEventsNow}
+              className="inline-flex min-h-[36px] items-center rounded-lg border border-cyan-500/40 bg-cyan-500/10 px-3 py-1.5 text-xs font-medium text-cyan-200 hover:bg-cyan-500/20 transition-colors whitespace-nowrap"
+            >
+              Sync now
+            </button>
+          </div>
+        </div>
+
+        {syncMessage && (
+          <p className="text-xs text-cyan-300">{syncMessage}</p>
+        )}
 
         <div className="divide-y divide-slate-700/40 rounded-lg border border-slate-700/45 bg-[#09162a] text-xs">
           <div className="grid grid-cols-1 gap-2 p-4 sm:grid-cols-3">
@@ -419,13 +650,25 @@ export function SettingsSection({
           <div className="grid grid-cols-1 gap-2 p-4 sm:grid-cols-3">
             <div className="font-mono font-semibold text-cyan-300">GET /api/latest</div>
             <div className="text-slate-300 sm:col-span-2">
-              Polled by EcoSense every 3 seconds in Live Mode. Returns the most recent JSON object (optional ISO <code className="font-mono text-slate-200">timestamp</code> field supported).
+              Polled by EcoSense every 3 seconds in Live Mode. Returns the most recent reading (optional ISO <code className="font-mono text-slate-200">timestamp</code>).
             </div>
           </div>
           <div className="grid grid-cols-1 gap-2 p-4 sm:grid-cols-3">
             <div className="font-mono font-semibold text-cyan-300">GET /api/history</div>
             <div className="text-slate-300 sm:col-span-2">
-              Called when loading older stored readings in the History tab. Accepts a JSON array or <code className="font-mono text-slate-200">{'{ "readings": [...] }'}</code>.
+              Returns historical readings array (or <code className="font-mono text-slate-200">{'{ "readings": [...] }'}</code>) used for graphs and event detection.
+            </div>
+          </div>
+          <div className="grid grid-cols-1 gap-2 p-4 sm:grid-cols-3">
+            <div className="font-mono font-semibold text-sky-300">POST / GET /api/events</div>
+            <div className="text-slate-300 sm:col-span-2">
+              Stores and retrieves detected <code className="font-mono text-slate-200">ECO-EVT-XXXX</code> events (upsert by <code className="font-mono text-slate-200">event_id</code> so active events update to recovered).
+            </div>
+          </div>
+          <div className="grid grid-cols-1 gap-2 p-4 sm:grid-cols-3">
+            <div className="font-mono font-semibold text-sky-300">POST / GET /api/interventions</div>
+            <div className="text-slate-300 sm:col-span-2">
+              Stores and retrieves logged user interventions, linked <code className="font-mono text-slate-200">event_id</code>, and before/after observed reading changes.
             </div>
           </div>
         </div>
@@ -443,6 +686,23 @@ export function SettingsSection({
               {EXAMPLE_HISTORY_JSON}
             </pre>
           </div>
+        </div>
+
+        <div className="space-y-2">
+          <div className="flex items-center justify-between gap-2">
+            <h3 className="text-xs font-medium text-slate-300">Recommended SQLite / PostgreSQL Schema</h3>
+            <button
+              type="button"
+              onClick={handleCopySql}
+              className="inline-flex items-center gap-1.5 text-xs font-medium text-cyan-300 hover:text-cyan-200 transition-colors"
+            >
+              {copiedSql ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
+              <span>{copiedSql ? 'Copied' : 'Copy SQL'}</span>
+            </button>
+          </div>
+          <pre className="overflow-x-auto rounded-lg border border-slate-700/45 bg-[#071120] p-4 font-mono text-[11px] text-slate-200 leading-relaxed">
+            {SQL_SCHEMA_SNIPPET}
+          </pre>
         </div>
 
         <div className="space-y-2">

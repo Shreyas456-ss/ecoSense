@@ -12,7 +12,7 @@ interface HeaderProps {
 const NAV_ITEMS: { id: ActiveTab; label: string }[] = [
   { id: 'overview', label: 'Overview' },
   { id: 'history', label: 'History' },
-  { id: 'analysis', label: 'Analysis' },
+  { id: 'analysis', label: 'Analytics' },
   { id: 'awareness', label: 'Awareness' },
   { id: 'alerts', label: 'Alerts' },
   { id: 'settings', label: 'Settings' },

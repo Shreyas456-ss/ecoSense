@@ -157,9 +157,16 @@ export function AlertsSection({ mode, alerts, onClearAlerts }: AlertsSectionProp
                 filteredAlerts.map((alert) => (
                   <tr key={alert.id} className="transition-colors hover:bg-slate-800/35">
                     <td className="px-5 py-3">
-                      <div className="font-medium text-slate-100">{alert.sensorLabel}</div>
+                      <div className="font-medium text-slate-100">
+                        {alert.sensorLabel}
+                        {alert.eventId && (
+                          <span className="ml-2 font-mono text-[11px] font-normal text-cyan-300">
+                            {alert.eventId}
+                          </span>
+                        )}
+                      </div>
                       <div className="text-[11px] text-slate-400">
-                        {SENSOR_METADATA[alert.sensor].module}
+                        {alert.summary ? alert.summary : SENSOR_METADATA[alert.sensor].module}
                       </div>
                     </td>
                     <td className="px-4 py-3 text-right font-mono text-sm font-medium text-slate-100 tabular-nums whitespace-nowrap">

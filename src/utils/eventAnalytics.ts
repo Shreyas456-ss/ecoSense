@@ -1,12 +1,14 @@
 import {
+  DEFAULT_DETECTION_CONFIG,
   SENSOR_KEYS,
   SENSOR_METADATA,
+  type EventDetectionConfig,
   type InterventionRecord,
   type SensorKey,
   type SensorReading,
   type ThresholdConfig,
 } from '../types/sensor';
-import { evaluateSensorStatus } from './evaluation';
+import { evaluateSensorStatus, formatTime } from './evaluation';
 
 export type FingerprintId =
   | 'sharp_gas_surge'
@@ -34,6 +36,7 @@ export interface EventFingerprint {
   summary: string;
   possibleTriggers: string[];
   basis: string;
+  recoveryPattern: string;
   signature: SensorDeltaProfile[];
 }
 
@@ -47,8 +50,15 @@ export interface SuddenSpikeEvent {
   baselineValue: number;
   peakValue: number;
   delta: number;
+  percentChange: number;
   ratePerMinute: number;
   windowReadings: number;
+}
+
+export interface TrendChartPoint {
+  time: string;
+  actual: number | null;
+  trend: number;
 }
 
 export interface GradualIncreaseEvent {
@@ -61,14 +71,21 @@ export interface GradualIncreaseEvent {
   startValue: number;
   endValue: number;
   netChange: number;
+  percentChange: number;
   slopePerMinute: number;
   consistencyPct: number; // R^2 * 100
   sampleCount: number;
   isOngoing: boolean;
+  series: TrendChartPoint[];
 }
 
+export type EpisodeTypeLabel = 'Sudden spike' | 'Gradual increase' | 'Mixed onset';
+
 export interface PollutionEpisode {
+  /** Internal stable key based on start timestamp */
   id: string;
+  /** Sequential human-readable event ID, e.g. ECO-EVT-0001 */
+  eventId: string;
   status: 'active' | 'recovered';
   startTime: string;
   peakTime: string;
@@ -77,10 +94,17 @@ export interface PollutionEpisode {
   timeToPeakSeconds: number;
   recoveryDurationSeconds: number | null;
   recoveryPercent: number;
+  recoveryPattern: string;
   peakLevel: 'attention' | 'warning';
   primarySensor: SensorKey;
   involvedSensors: SensorKey[];
   onsetType: 'sudden' | 'gradual' | 'mixed';
+  eventTypeLabel: EpisodeTypeLabel;
+  initialPrimaryValue: number | null;
+  peakPrimaryValue: number | null;
+  rateOfIncreasePerMin: number | null;
+  percentIncrease: number | null;
+  explanation: string;
   baseline: Record<SensorKey, number | null>;
   peak: Record<SensorKey, number | null>;
   endOrCurrent: Record<SensorKey, number | null>;
@@ -88,11 +112,19 @@ export interface PollutionEpisode {
   readingCount: number;
 }
 
+/** Strictly observational outcomes — never asserts causation */
 export type InterventionVerdict =
-  | 'effective'
-  | 'partial'
-  | 'ineffective'
+  | 'decreased'
+  | 'slight_decrease'
+  | 'similar'
+  | 'increased'
   | 'pending';
+
+export interface InterventionComparisonPoint {
+  label: string;
+  value: number;
+  phase: 'before' | 'after';
+}
 
 export interface InterventionEvaluation {
   intervention: InterventionRecord;
@@ -107,6 +139,7 @@ export interface InterventionEvaluation {
   readingsAfterCount: number;
   elapsedSeconds: number;
   otherDeltas: { key: SensorKey; label: string; unit: string; delta: number | null }[];
+  comparisonSeries: InterventionComparisonPoint[];
 }
 
 export interface AnalyticsSummary {
@@ -115,30 +148,33 @@ export interface AnalyticsSummary {
   gradualTrends: GradualIncreaseEvent[];
   interventions: InterventionEvaluation[];
   activeEpisode: PollutionEpisode | null;
+  totalEvents: number;
+  spikeEventsCount: number;
+  gradualEventsCount: number;
+  activeEventsCount: number;
   recoveredCount: number;
   avgDurationSeconds: number | null;
   avgRecoverySeconds: number | null;
-  effectiveInterventionsCount: number;
+  decreasedInterventionsCount: number;
 }
 
-// Prototype delta thresholds for detecting sudden jumps (1-step and 3-step)
-const SPIKE_STEP_DELTA: Record<SensorKey, number> = {
-  gas: 65,
+// Secondary sensor spike defaults (gas uses configurable EventDetectionConfig)
+const SECONDARY_SPIKE_STEP_DELTA: Record<SensorKey, number> = {
+  gas: DEFAULT_DETECTION_CONFIG.gasSpikeDelta,
   temperature: 2.5,
   humidity: 8,
   noise: 160,
 };
 
-const SPIKE_WINDOW_DELTA: Record<SensorKey, number> = {
+const SECONDARY_SPIKE_WINDOW_DELTA: Record<SensorKey, number> = {
   gas: 100,
   temperature: 3.5,
   humidity: 12,
   noise: 240,
 };
 
-// Prototype net rise thresholds for gradual buildup detection
-const GRADUAL_NET_MIN: Record<SensorKey, number> = {
-  gas: 55,
+const SECONDARY_GRADUAL_NET_MIN: Record<SensorKey, number> = {
+  gas: DEFAULT_DETECTION_CONFIG.gradualGasRise,
   temperature: 1.8,
   humidity: 7,
   noise: 110,
@@ -164,10 +200,11 @@ function mean(values: number[]): number | null {
 
 function computeLinearRegression(points: { x: number; y: number }[]): {
   slope: number;
+  intercept: number;
   rSquared: number;
 } {
   const n = points.length;
-  if (n < 2) return { slope: 0, rSquared: 0 };
+  if (n < 2) return { slope: 0, intercept: 0, rSquared: 0 };
 
   let sumX = 0;
   let sumY = 0;
@@ -181,7 +218,7 @@ function computeLinearRegression(points: { x: number; y: number }[]): {
   }
 
   const denom = n * sumXX - sumX * sumX;
-  if (Math.abs(denom) < 1e-9) return { slope: 0, rSquared: 0 };
+  if (Math.abs(denom) < 1e-9) return { slope: 0, intercept: sumY / n, rSquared: 0 };
 
   const slope = (n * sumXY - sumX * sumY) / denom;
   const meanY = sumY / n;
@@ -196,7 +233,7 @@ function computeLinearRegression(points: { x: number; y: number }[]): {
   }
 
   const rSquared = ssTot < 1e-9 ? 0 : Math.max(0, Math.min(1, 1 - ssRes / ssTot));
-  return { slope, rSquared };
+  return { slope, intercept, rSquared };
 }
 
 export function formatDuration(seconds: number | null | undefined): string {
@@ -213,34 +250,46 @@ export function formatDuration(seconds: number | null | undefined): string {
   return remMins > 0 ? `${hrs}h ${remMins}m` : `${hrs}h`;
 }
 
+export function formatEventCode(indexOneBased: number): string {
+  return `ECO-EVT-${String(Math.max(1, indexOneBased)).padStart(4, '0')}`;
+}
+
 /**
  * 1. Sudden Pollution Spike Detection
+ * Compares incoming MQ-135 (and secondary sensors) against recent baseline readings.
  */
-export function detectSuddenSpikes(history: SensorReading[]): SuddenSpikeEvent[] {
+export function detectSuddenSpikes(
+  history: SensorReading[],
+  config: EventDetectionConfig = DEFAULT_DETECTION_CONFIG
+): SuddenSpikeEvent[] {
   if (history.length < 2) return [];
   const spikes: SuddenSpikeEvent[] = [];
 
   for (const key of SENSOR_KEYS) {
     let lastSpikeIdx = -4;
     const meta = SENSOR_METADATA[key];
+    const stepDeltaMin = key === 'gas' ? config.gasSpikeDelta : SECONDARY_SPIKE_STEP_DELTA[key];
+    const windowDeltaMin =
+      key === 'gas' ? Math.max(config.gasSpikeDelta * 1.35, 80) : SECONDARY_SPIKE_WINDOW_DELTA[key];
+    const minPct = key === 'gas' ? config.gasSpikePercent : 0;
 
     for (let i = 1; i < history.length; i++) {
-      if (i - lastSpikeIdx < 3) continue; // group clustered jumps
+      if (i - lastSpikeIdx < 3) continue; // group clustered jumps into one event
 
       const currVal = history[i][key];
       if (currVal === null) continue;
 
       const prev1 = history[i - 1][key];
       const delta1 = prev1 !== null ? currVal - prev1 : -Infinity;
+      const pct1 = prev1 !== null && Math.abs(prev1) > 1e-6 ? (delta1 / prev1) * 100 : 0;
 
       let matchedStartIdx: number | null = null;
       let matchedDelta = 0;
 
-      if (delta1 >= SPIKE_STEP_DELTA[key]) {
+      if (delta1 >= stepDeltaMin && (key !== 'gas' || pct1 >= minPct)) {
         matchedStartIdx = i - 1;
         matchedDelta = delta1;
       } else if (i >= 3) {
-        // Check 3-step surge
         let lowestVal = currVal;
         let lowestIdx = i;
         for (let k = Math.max(0, i - 3); k < i; k++) {
@@ -251,7 +300,8 @@ export function detectSuddenSpikes(history: SensorReading[]): SuddenSpikeEvent[]
           }
         }
         const deltaWin = currVal - lowestVal;
-        if (deltaWin >= SPIKE_WINDOW_DELTA[key]) {
+        const pctWin = Math.abs(lowestVal) > 1e-6 ? (deltaWin / lowestVal) * 100 : 0;
+        if (deltaWin >= windowDeltaMin && (key !== 'gas' || pctWin >= minPct)) {
           matchedStartIdx = lowestIdx;
           matchedDelta = deltaWin;
         }
@@ -259,7 +309,7 @@ export function detectSuddenSpikes(history: SensorReading[]): SuddenSpikeEvent[]
 
       if (matchedStartIdx === null) continue;
 
-      // Advance peak index if next 1–2 samples keep rising strongly
+      // Advance peak index if next 1–2 samples continue surging
       let peakIdx = i;
       while (peakIdx + 1 < history.length && peakIdx - matchedStartIdx < 5) {
         const nextV = history[peakIdx + 1][key];
@@ -274,6 +324,8 @@ export function detectSuddenSpikes(history: SensorReading[]): SuddenSpikeEvent[]
       const startVal = history[matchedStartIdx][key] ?? currVal - matchedDelta;
       const peakVal = history[peakIdx][key] ?? currVal;
       const totalDelta = peakVal - startVal;
+      const percentChange =
+        Math.abs(startVal) > 1e-6 ? Math.round((totalDelta / startVal) * 100) : 0;
       const elapsedSec = Math.max(
         1,
         (msOf(history[peakIdx].timestamp) - msOf(history[matchedStartIdx].timestamp)) / 1000
@@ -290,6 +342,7 @@ export function detectSuddenSpikes(history: SensorReading[]): SuddenSpikeEvent[]
         baselineValue: Number(startVal.toFixed(meta.decimals)),
         peakValue: Number(peakVal.toFixed(meta.decimals)),
         delta: Number(totalDelta.toFixed(meta.decimals)),
+        percentChange,
         ratePerMinute: Number(ratePerMinute.toFixed(key === 'temperature' ? 1 : 0)),
         windowReadings: peakIdx - matchedStartIdx + 1,
       });
@@ -303,16 +356,23 @@ export function detectSuddenSpikes(history: SensorReading[]): SuddenSpikeEvent[]
 
 /**
  * 2. Gradual Pollution Increase Detection
+ * Uses ordinary least squares linear regression over a rolling window and rejects single-step spikes.
  */
-export function detectGradualIncreases(history: SensorReading[]): GradualIncreaseEvent[] {
-  if (history.length < 6) return [];
+export function detectGradualIncreases(
+  history: SensorReading[],
+  config: EventDetectionConfig = DEFAULT_DETECTION_CONFIG
+): GradualIncreaseEvent[] {
+  const minWindow = Math.max(4, Math.min(12, Math.round(config.gradualMinReadings)));
+  if (history.length < minWindow) return [];
   const events: GradualIncreaseEvent[] = [];
 
-  const minWindow = 6;
-  const maxWindow = 14;
+  const maxWindow = Math.max(minWindow + 4, 14);
+  const minR2 = Math.max(0.2, Math.min(0.95, config.gradualMinFitPct / 100));
 
   for (const key of SENSOR_KEYS) {
     const meta = SENSOR_METADATA[key];
+    const netMin = key === 'gas' ? config.gradualGasRise : SECONDARY_GRADUAL_NET_MIN[key];
+    const spikeStep = key === 'gas' ? config.gasSpikeDelta : SECONDARY_SPIKE_STEP_DELTA[key];
     let i = 0;
 
     while (i <= history.length - minWindow) {
@@ -326,7 +386,7 @@ export function detectGradualIncreases(history: SensorReading[]): GradualIncreas
         }))
         .filter((p): p is { x: number; y: number; idx: number } => p.y !== null);
 
-      if (validPoints.length < 5) {
+      if (validPoints.length < Math.max(4, minWindow - 1)) {
         i += 2;
         continue;
       }
@@ -335,7 +395,6 @@ export function detectGradualIncreases(history: SensorReading[]): GradualIncreas
       const endV = validPoints[validPoints.length - 1].y;
       const net = endV - startV;
 
-      // Reject windows dominated by one single abrupt spike (> 65% of total jump in 1 step)
       let maxStepJump = 0;
       for (let j = 1; j < validPoints.length; j++) {
         maxStepJump = Math.max(maxStepJump, validPoints[j].y - validPoints[j - 1].y);
@@ -343,18 +402,17 @@ export function detectGradualIncreases(history: SensorReading[]): GradualIncreas
 
       const { slope, rSquared } = computeLinearRegression(validPoints);
       const isGradual =
-        net >= GRADUAL_NET_MIN[key] &&
+        net >= netMin &&
         slope > 0 &&
-        rSquared >= 0.58 &&
-        (maxStepJump < net * 0.55 || maxStepJump < SPIKE_STEP_DELTA[key]);
+        rSquared >= minR2 &&
+        (maxStepJump < net * 0.55 || maxStepJump < spikeStep);
 
       if (isGradual) {
-        // Extend window forward while readings keep trending at/above recent value
         let endIdx = validPoints[validPoints.length - 1].idx;
         let lastVal = endV;
         while (endIdx + 1 < history.length) {
           const nextV = history[endIdx + 1][key];
-          if (nextV !== null && nextV >= lastVal - GRADUAL_NET_MIN[key] * 0.12 && nextV >= startV + net * 0.85) {
+          if (nextV !== null && nextV >= lastVal - netMin * 0.12 && nextV >= startV + net * 0.85) {
             lastVal = Math.max(lastVal, nextV);
             endIdx++;
           } else {
@@ -363,15 +421,30 @@ export function detectGradualIncreases(history: SensorReading[]): GradualIncreas
         }
 
         const fullSlice = history.slice(i, endIdx + 1);
+        const startMs = msOf(fullSlice[0].timestamp);
         const fullValid = fullSlice
           .map((r) => ({
-            x: (msOf(r.timestamp) - msOf(fullSlice[0].timestamp)) / 60_000,
+            x: (msOf(r.timestamp) - startMs) / 60_000,
             y: r[key],
           }))
           .filter((p): p is { x: number; y: number } => p.y !== null);
+
         const reg = computeLinearRegression(fullValid);
         const finalStart = fullValid[0].y;
         const finalEnd = fullValid[fullValid.length - 1].y;
+        const finalNet = finalEnd - finalStart;
+        const pctChange =
+          Math.abs(finalStart) > 1e-6 ? Math.round((finalNet / finalStart) * 100) : 0;
+
+        const series: TrendChartPoint[] = fullSlice.map((r) => {
+          const xMin = (msOf(r.timestamp) - startMs) / 60_000;
+          const trendVal = Number((reg.intercept + reg.slope * xMin).toFixed(meta.decimals));
+          return {
+            time: formatTime(r.timestamp),
+            actual: r[key],
+            trend: trendVal,
+          };
+        });
 
         events.push({
           id: `gradual-${key}-${history[i].timestamp}`,
@@ -382,11 +455,13 @@ export function detectGradualIncreases(history: SensorReading[]): GradualIncreas
           endTime: history[endIdx].timestamp,
           startValue: Number(finalStart.toFixed(meta.decimals)),
           endValue: Number(finalEnd.toFixed(meta.decimals)),
-          netChange: Number((finalEnd - finalStart).toFixed(meta.decimals)),
+          netChange: Number(finalNet.toFixed(meta.decimals)),
+          percentChange: pctChange,
           slopePerMinute: Number(reg.slope.toFixed(key === 'temperature' ? 2 : 1)),
           consistencyPct: Math.round(reg.rSquared * 100),
           sampleCount: fullValid.length,
           isOngoing: endIdx >= history.length - 2,
+          series,
         });
 
         i = endIdx + 1;
@@ -399,14 +474,30 @@ export function detectGradualIncreases(history: SensorReading[]): GradualIncreas
   return events.sort((a, b) => msOf(b.endTime) - msOf(a.endTime));
 }
 
+function classifyRecoveryPattern(
+  active: boolean,
+  recoveryDurationSeconds: number | null,
+  recoveryPercent: number
+): string {
+  if (active) {
+    if (recoveryPercent >= 45) return 'Active · Trending down';
+    return 'Active · Not recovered yet';
+  }
+  if (recoveryDurationSeconds === null) return 'Recovered';
+  if (recoveryDurationSeconds <= 60) return 'Rapid recovery';
+  if (recoveryDurationSeconds <= 180) return 'Steady recovery';
+  return 'Slow / lingering recovery';
+}
+
 /**
- * 3. Pollution Event Fingerprinting (multi-sensor pattern classification)
+ * 3. Pollution Event Fingerprinting (descriptive multi-sensor pattern summary)
  */
 function buildFingerprint(
   baseline: Record<SensorKey, number | null>,
   peak: Record<SensorKey, number | null>,
   onsetType: 'sudden' | 'gradual' | 'mixed',
-  involvedSensors: SensorKey[]
+  involvedSensors: SensorKey[],
+  recoveryPattern: string
 ): EventFingerprint {
   const signature: SensorDeltaProfile[] = SENSOR_KEYS.map((key) => {
     const meta = SENSOR_METADATA[key];
@@ -435,20 +526,25 @@ function buildFingerprint(
   const humS = scoreOf('humidity');
   const noiseS = scoreOf('noise');
 
-  const basis = signature
-    .filter((s) => s.delta !== null && s.delta > 0)
-    .map((s) => `${s.label} +${s.delta} ${s.unit}`)
-    .join(' · ') || 'Elevated threshold crossing';
+  const basis =
+    signature
+      .filter((s) => s.delta !== null && s.delta > 0)
+      .map((s) => `${s.label} +${s.delta} ${s.unit}`)
+      .join(' · ') || 'Elevated threshold crossing';
 
-  // Classification rules (transparent, non-chemical, multi-sensor pattern matching)
   if (gasS >= 45 && noiseS >= 35 && involvedSensors.includes('gas') && involvedSensors.includes('noise')) {
     return {
       id: 'combined_activity',
-      name: 'Combined Activity Signature',
+      name: 'Combined Activity Pattern',
       confidence: gasS >= 60 && noiseS >= 50 ? 'High' : 'Moderate',
-      summary: 'Gas sensor and relative noise climbed together, suggesting nearby human or equipment activity.',
-      possibleTriggers: ['Active cooking or appliances', 'Cleaning with sprays or vacuuming', 'Crowded enclosed room'],
+      summary: 'MQ-135 and relative noise rose together during this event window.',
+      possibleTriggers: [
+        'Indoor activity, appliances, or cooking',
+        'Cleaning or movement near the sensor node',
+        'Occupied room with reduced ventilation',
+      ],
       basis,
+      recoveryPattern,
       signature,
     };
   }
@@ -456,11 +552,16 @@ function buildFingerprint(
   if (gasS >= 38 && onsetType === 'sudden' && tempS < 35 && humS < 35) {
     return {
       id: 'sharp_gas_surge',
-      name: 'Sharp Gas Surge',
+      name: 'Sharp Gas Surge Pattern',
       confidence: gasS >= 65 ? 'High' : 'Moderate',
-      summary: 'MQ-135 jumped quickly while temperature and humidity remained relatively steady.',
-      possibleTriggers: ['Aerosol, perfume, or cleaning spray', 'Smoke burst or cooking fumes', 'Nearby volatile solvent source'],
+      summary: 'MQ-135 jumped rapidly while temperature and humidity remained relatively steady.',
+      possibleTriggers: [
+        'Short burst of aerosol, spray, or vapour near the sensor',
+        'Brief cooking fumes or smoke drift',
+        'Local airflow shift past the MQ-135 module',
+      ],
       basis,
+      recoveryPattern,
       signature,
     };
   }
@@ -468,11 +569,16 @@ function buildFingerprint(
   if (noiseS >= 45 && gasS < 30 && tempS < 30) {
     return {
       id: 'acoustic_surge',
-      name: 'Acoustic Disturbance',
+      name: 'Acoustic Disturbance Pattern',
       confidence: noiseS >= 70 ? 'High' : 'Moderate',
-      summary: 'Relative sound reading rose significantly while air sensors stayed stable.',
-      possibleTriggers: ['Loud conversation or music', 'Outdoor traffic or construction', 'Nearby machinery or fan'],
+      summary: 'Relative sound reading rose noticeably while air readings stayed steady.',
+      possibleTriggers: [
+        'Nearby conversation, music, or appliance sound',
+        'Traffic or outdoor construction noise',
+        'Sudden door, fan, or equipment noise',
+      ],
       basis,
+      recoveryPattern,
       signature,
     };
   }
@@ -480,11 +586,16 @@ function buildFingerprint(
   if (tempS >= 35 && humS >= 35 && (deltaOf('temperature') >= 1.5 || deltaOf('humidity') >= 6)) {
     return {
       id: 'thermal_moisture',
-      name: 'Thermal & Moisture Shift',
+      name: 'Thermal & Moisture Shift Pattern',
       confidence: tempS >= 55 && humS >= 55 ? 'High' : 'Moderate',
-      summary: 'Temperature and humidity climbed together, matching heat or moisture buildup.',
-      possibleTriggers: ['Warm, humid outdoor air', 'Steam or indoor drying', 'Reduced cross-ventilation'],
+      summary: 'Temperature and humidity climbed together across this event.',
+      possibleTriggers: [
+        'Warm, humid ambient air',
+        'Steam, drying clothes, or indoor moisture buildup',
+        'Limited cross-ventilation',
+      ],
       basis,
+      recoveryPattern,
       signature,
     };
   }
@@ -492,28 +603,38 @@ function buildFingerprint(
   if (gasS >= 28 && (onsetType === 'gradual' || (tempS >= 20 && humS >= 20))) {
     return {
       id: 'gradual_buildup',
-      name: 'Gradual Air Buildup',
+      name: 'Gradual Air Buildup Pattern',
       confidence: onsetType === 'gradual' ? 'High' : 'Moderate',
-      summary: 'Steady upward drift in MQ-135 reading consistent with accumulating indoor air contaminants.',
-      possibleTriggers: ['Limited ventilation in occupied room', 'Slow accumulation of cooking or indoor odours', 'Stagnant airflow'],
+      summary: 'MQ-135 climbed gradually over multiple consecutive readings.',
+      possibleTriggers: [
+        'Stagnant air or limited ventilation in an occupied room',
+        'Slow accumulation of ambient odours or cooking vapour',
+        'Gradual environmental drift',
+      ],
       basis,
+      recoveryPattern,
       signature,
     };
   }
 
   return {
     id: 'multi_sensor',
-    name: 'Multi-Sensor Elevation',
+    name: 'Multi-Sensor Elevation Pattern',
     confidence: involvedSensors.length >= 2 ? 'Moderate' : 'Low',
-    summary: 'One or more sensors crossed prototype thresholds without matching a single narrow pattern.',
-    possibleTriggers: ['General ambient change', 'Combined heat, airflow, or background activity'],
+    summary: 'One or more sensors rose above prototype attention thresholds without one dominant signature.',
+    possibleTriggers: [
+      'General ambient change',
+      'Combined temperature, moisture, or air fluctuation',
+    ],
     basis,
+    recoveryPattern,
     signature,
   };
 }
 
 /**
- * 4. Event Duration and Recovery Analysis
+ * 4. Event Duration, Unique ID Assignment, and Recovery Analysis
+ * Chronological order determines sequential ECO-EVT-XXXX IDs so ongoing events retain their ID until recovery.
  */
 export function detectEpisodes(
   history: SensorReading[],
@@ -522,7 +643,7 @@ export function detectEpisodes(
   gradualTrends: GradualIncreaseEvent[]
 ): PollutionEpisode[] {
   if (history.length === 0) return [];
-  const episodes: PollutionEpisode[] = [];
+  const chronologicalEpisodes: PollutionEpisode[] = [];
 
   let inEpisode = false;
   let startIdx = 0;
@@ -538,7 +659,6 @@ export function detectEpisodes(
     const startReading = history[sIdx];
     const endReading = history[eIdx];
 
-    // Pre-event baseline: mean of up to 3 readings immediately before start
     const baselineSlice = history.slice(Math.max(0, sIdx - 3), sIdx);
     const baseline = {} as Record<SensorKey, number | null>;
     const peak = {} as Record<SensorKey, number | null>;
@@ -555,7 +675,6 @@ export function detectEpisodes(
       endOrCurrent[key] = endReading[key];
     }
 
-    // Track involved sensors & peak level + primary sensor
     const involvedSet = new Set<SensorKey>();
     let peakLevel: 'attention' | 'warning' = 'attention';
     let peakRatio = -1;
@@ -587,7 +706,6 @@ export function detectEpisodes(
     const peakMs = msOf(history[peakIdx].timestamp);
     const endMs = msOf(endReading.timestamp);
 
-    // If recovered, endTime is the first normal reading right after eIdx
     const recoveryReading = !active && eIdx + 1 < history.length ? history[eIdx + 1] : null;
     const effectiveEndMs = recoveryReading ? msOf(recoveryReading.timestamp) : endMs;
     const durationSeconds = Math.max(0, (effectiveEndMs - startMs) / 1000);
@@ -596,16 +714,16 @@ export function detectEpisodes(
       ? null
       : Math.max(0, (effectiveEndMs - peakMs) / 1000);
 
-    // Recovery percentage for primary sensor
-    let recoveryPercent = active ? 0 : 100;
+    const pMeta = SENSOR_METADATA[primarySensor];
     const pBase = baseline[primarySensor];
     const pPeak = peak[primarySensor];
     const pCurr = recoveryReading ? recoveryReading[primarySensor] : endReading[primarySensor];
+
+    let recoveryPercent = active ? 0 : 100;
     if (active && pBase !== null && pPeak !== null && pCurr !== null && pPeak > pBase) {
       recoveryPercent = Math.round(Math.max(0, Math.min(100, ((pPeak - pCurr) / (pPeak - pBase)) * 100)));
     }
 
-    // Determine onset type by matching spike / gradual events near the episode window
     const hasSpike = spikes.some((sp) => {
       const spMs = msOf(sp.peakTime);
       return spMs >= startMs - 45_000 && spMs <= effectiveEndMs + 15_000;
@@ -615,13 +733,62 @@ export function detectEpisodes(
       const grEnd = msOf(gr.endTime);
       return grEnd >= startMs - 15_000 && grStart <= effectiveEndMs;
     });
+
     const onsetType: 'sudden' | 'gradual' | 'mixed' =
-      hasSpike && hasGradual ? 'mixed' : hasSpike ? 'sudden' : hasGradual ? 'gradual' : timeToPeakSeconds <= 35 ? 'sudden' : 'gradual';
+      hasSpike && hasGradual
+        ? 'mixed'
+        : hasSpike
+        ? 'sudden'
+        : hasGradual
+        ? 'gradual'
+        : timeToPeakSeconds <= 35
+        ? 'sudden'
+        : 'gradual';
 
-    const fingerprint = buildFingerprint(baseline, peak, onsetType, involvedSensors);
+    const eventTypeLabel: EpisodeTypeLabel =
+      onsetType === 'sudden'
+        ? 'Sudden spike'
+        : onsetType === 'gradual'
+        ? 'Gradual increase'
+        : 'Mixed onset';
 
-    episodes.push({
+    const recoveryPattern = classifyRecoveryPattern(active, recoveryDurationSeconds, recoveryPercent);
+    const fingerprint = buildFingerprint(
+      baseline,
+      peak,
+      onsetType,
+      involvedSensors,
+      recoveryPattern
+    );
+
+    const initialPrimaryValue =
+      pBase !== null ? Number(pBase.toFixed(pMeta.decimals)) : startReading[primarySensor];
+    const peakPrimaryValue =
+      pPeak !== null ? Number(pPeak.toFixed(pMeta.decimals)) : null;
+
+    const deltaPrimary =
+      initialPrimaryValue !== null && peakPrimaryValue !== null
+        ? peakPrimaryValue - initialPrimaryValue
+        : null;
+
+    const rateOfIncreasePerMin =
+      deltaPrimary !== null && deltaPrimary > 0
+        ? Number(((deltaPrimary / Math.max(1, timeToPeakSeconds)) * 60).toFixed(primarySensor === 'temperature' ? 1 : 0))
+        : null;
+
+    const percentIncrease =
+      initialPrimaryValue !== null && peakPrimaryValue !== null && Math.abs(initialPrimaryValue) > 1e-6
+        ? Math.round(((peakPrimaryValue - initialPrimaryValue) / initialPrimaryValue) * 100)
+        : null;
+
+    const eventId = formatEventCode(chronologicalEpisodes.length + 1);
+    const explanation = active
+      ? `${eventId} flagged as ${eventTypeLabel.toLowerCase()} on ${pMeta.label} (${initialPrimaryValue ?? '—'} → peak ${peakPrimaryValue ?? '—'} ${pMeta.shortUnit}${percentIncrease !== null ? `, +${percentIncrease}%` : ''}). Still above prototype normal threshold.`
+      : `${eventId} recorded a ${eventTypeLabel.toLowerCase()} on ${pMeta.label} (${initialPrimaryValue ?? '—'} → peak ${peakPrimaryValue ?? '—'} ${pMeta.shortUnit}${percentIncrease !== null ? `, +${percentIncrease}%` : ''}), lasting ${formatDuration(durationSeconds)} before returning to normal (${recoveryPattern.toLowerCase()}).`;
+
+    chronologicalEpisodes.push({
       id: `ep-${startReading.timestamp}`,
+      eventId,
       status: active ? 'active' : 'recovered',
       startTime: startReading.timestamp,
       peakTime: history[peakIdx].timestamp,
@@ -630,10 +797,17 @@ export function detectEpisodes(
       timeToPeakSeconds,
       recoveryDurationSeconds,
       recoveryPercent,
+      recoveryPattern,
       peakLevel,
       primarySensor,
       involvedSensors,
       onsetType,
+      eventTypeLabel,
+      initialPrimaryValue,
+      peakPrimaryValue,
+      rateOfIncreasePerMin,
+      percentIncrease,
+      explanation,
       baseline,
       peak,
       endOrCurrent,
@@ -648,7 +822,7 @@ export function detectEpisodes(
       inEpisode = true;
       startIdx = i;
     } else if (!elevated && inEpisode) {
-      // Allow a 1-sample dip only if next sample pops right back up (avoid micro-splitting)
+      // Allow a 1-sample dip if the next sample immediately pops back up (prevents duplicate event IDs)
       const nextAlsoElevated = i + 1 < history.length && isElevated(history[i + 1]);
       if (!nextAlsoElevated) {
         finalizeEpisode(startIdx, i - 1, false);
@@ -661,11 +835,11 @@ export function detectEpisodes(
     finalizeEpisode(startIdx, history.length - 1, true);
   }
 
-  return episodes.sort((a, b) => msOf(b.startTime) - msOf(a.startTime));
+  return chronologicalEpisodes.sort((a, b) => msOf(b.startTime) - msOf(a.startTime));
 }
 
 /**
- * 5. Intervention Effectiveness Verification
+ * 5. Intervention Effectiveness Verification (strictly observational, never claims causation)
  */
 export function evaluateInterventions(
   interventions: InterventionRecord[],
@@ -682,12 +856,11 @@ export function evaluateInterventions(
       const beforeReadings = history.filter((r) => msOf(r.timestamp) <= actionMs);
       const afterReadings = history.filter((r) => msOf(r.timestamp) > actionMs);
 
-      const preWindow = beforeReadings.slice(-3);
+      const preWindow = beforeReadings.slice(-4);
       const preVals = preWindow.map((r) => r[targetKey]).filter((v): v is number => v !== null);
       const preBaseline = mean(preVals);
 
-      // Post-intervention value: mean of last 2–3 readings after action
-      const postWindow = afterReadings.slice(-3);
+      const postWindow = afterReadings.slice(-4);
       const postVals = postWindow.map((r) => r[targetKey]).filter((v): v is number => v !== null);
       const postValue = mean(postVals);
 
@@ -696,7 +869,9 @@ export function evaluateInterventions(
       const elapsedSeconds = Math.max(0, (latestReadingTime - actionMs) / 1000);
 
       const delta =
-        preBaseline !== null && postValue !== null ? Number((postValue - preBaseline).toFixed(meta.decimals)) : null;
+        preBaseline !== null && postValue !== null
+          ? Number((postValue - preBaseline).toFixed(meta.decimals))
+          : null;
       const percentChange =
         preBaseline !== null && postValue !== null && Math.abs(preBaseline) > 1e-6
           ? Math.round(((postValue - preBaseline) / preBaseline) * 100)
@@ -719,9 +894,32 @@ export function evaluateInterventions(
         };
       });
 
+      const comparisonSeries: InterventionComparisonPoint[] = [];
+      for (const r of beforeReadings.slice(-3)) {
+        const v = r[targetKey];
+        if (v !== null) {
+          comparisonSeries.push({
+            label: formatTime(r.timestamp),
+            value: Number(v.toFixed(meta.decimals)),
+            phase: 'before',
+          });
+        }
+      }
+      for (const r of afterReadings.slice(0, 5)) {
+        const v = r[targetKey];
+        if (v !== null) {
+          comparisonSeries.push({
+            label: formatTime(r.timestamp),
+            value: Number(v.toFixed(meta.decimals)),
+            phase: 'after',
+          });
+        }
+      }
+
       let verdict: InterventionVerdict = 'pending';
-      let verdictLabel = 'Monitoring outcome';
-      let explanation = 'Waiting for at least 3 readings after this action to evaluate its effect.';
+      let verdictLabel = 'Awaiting readings';
+      let explanation =
+        'Waiting for at least 3 readings after this timestamp to summarize observed changes.';
 
       if (preBaseline === null) {
         verdict = 'pending';
@@ -729,21 +927,21 @@ export function evaluateInterventions(
         explanation = 'No sensor readings were recorded before this timestamp to compare against.';
       } else if (afterReadings.length >= 3 && delta !== null && percentChange !== null) {
         if (percentChange <= -20 || (percentChange <= -12 && returnedToNormal)) {
-          verdict = 'effective';
-          verdictLabel = 'Verified effective';
-          explanation = `${meta.label} dropped ${Math.abs(delta).toFixed(meta.decimals)} ${meta.shortUnit} (${Math.abs(percentChange)}%) after this action${returnedToNormal ? ' and returned to Normal range.' : '.'}`;
+          verdict = 'decreased';
+          verdictLabel = 'Observed decrease';
+          explanation = `${meta.label} was ${Math.abs(delta).toFixed(meta.decimals)} ${meta.shortUnit} (${Math.abs(percentChange)}%) lower after this action was logged${returnedToNormal ? ' and returned to the Normal range' : ''}. This shows an observed change after the action, not proof of causation.`;
         } else if (percentChange <= -5) {
-          verdict = 'partial';
-          verdictLabel = 'Partially effective';
-          explanation = `${meta.label} decreased by ${Math.abs(delta).toFixed(meta.decimals)} ${meta.shortUnit} (${Math.abs(percentChange)}%). Continue monitoring to confirm full recovery.`;
-        } else if (percentChange > 3) {
-          verdict = 'ineffective';
-          verdictLabel = 'No improvement yet';
-          explanation = `${meta.label} rose ${delta.toFixed(meta.decimals)} ${meta.shortUnit} (+${percentChange}%) after this action. Consider checking for an ongoing source or trying stronger ventilation.`;
+          verdict = 'slight_decrease';
+          verdictLabel = 'Slight decrease';
+          explanation = `${meta.label} was ${Math.abs(delta).toFixed(meta.decimals)} ${meta.shortUnit} (${Math.abs(percentChange)}%) lower in readings recorded after this action. Continue monitoring to see if the downward trend continues.`;
+        } else if (percentChange > 5) {
+          verdict = 'increased';
+          verdictLabel = 'Observed increase';
+          explanation = `${meta.label} was ${delta.toFixed(meta.decimals)} ${meta.shortUnit} (+${percentChange}%) higher after this action was logged. Other factors or ongoing sources may be influencing the reading.`;
         } else {
-          verdict = 'ineffective';
-          verdictLabel = 'Minimal change';
-          explanation = `${meta.label} stayed nearly flat (${delta >= 0 ? '+' : ''}${delta.toFixed(meta.decimals)} ${meta.shortUnit}, ${percentChange}%).`;
+          verdict = 'similar';
+          verdictLabel = 'Remained similar';
+          explanation = `${meta.label} stayed close to the pre-action baseline (${delta >= 0 ? '+' : ''}${delta.toFixed(meta.decimals)} ${meta.shortUnit}, ${percentChange}%).`;
         }
       }
 
@@ -760,6 +958,7 @@ export function evaluateInterventions(
         readingsAfterCount: afterReadings.length,
         elapsedSeconds,
         otherDeltas,
+        comparisonSeries,
       };
     });
 }
@@ -767,15 +966,17 @@ export function evaluateInterventions(
 export function runEventAnalytics(
   history: SensorReading[],
   thresholds: ThresholdConfig,
-  interventions: InterventionRecord[]
+  interventions: InterventionRecord[],
+  detectionConfig: EventDetectionConfig = DEFAULT_DETECTION_CONFIG
 ): AnalyticsSummary {
-  const spikes = detectSuddenSpikes(history);
-  const gradualTrends = detectGradualIncreases(history);
+  const spikes = detectSuddenSpikes(history, detectionConfig);
+  const gradualTrends = detectGradualIncreases(history, detectionConfig);
   const episodes = detectEpisodes(history, thresholds, spikes, gradualTrends);
   const evaluatedInterventions = evaluateInterventions(interventions, history, thresholds);
 
   const activeEpisode = episodes.find((e) => e.status === 'active') ?? null;
   const recovered = episodes.filter((e) => e.status === 'recovered');
+  const activeEventsCount = episodes.filter((e) => e.status === 'active').length;
 
   const avgDurationSeconds =
     recovered.length > 0
@@ -790,8 +991,8 @@ export function runEventAnalytics(
       ? recoveryValues.reduce((acc, v) => acc + v, 0) / recoveryValues.length
       : null;
 
-  const effectiveInterventionsCount = evaluatedInterventions.filter(
-    (item) => item.verdict === 'effective'
+  const decreasedInterventionsCount = evaluatedInterventions.filter(
+    (item) => item.verdict === 'decreased' || item.verdict === 'slight_decrease'
   ).length;
 
   return {
@@ -800,9 +1001,13 @@ export function runEventAnalytics(
     gradualTrends,
     interventions: evaluatedInterventions,
     activeEpisode,
+    totalEvents: episodes.length,
+    spikeEventsCount: spikes.length,
+    gradualEventsCount: gradualTrends.length,
+    activeEventsCount,
     recoveredCount: recovered.length,
     avgDurationSeconds,
     avgRecoverySeconds,
-    effectiveInterventionsCount,
+    decreasedInterventionsCount,
   };
 }

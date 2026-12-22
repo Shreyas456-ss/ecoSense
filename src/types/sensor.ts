@@ -74,7 +74,31 @@ export interface AlertEvent {
   level: 'attention' | 'warning';
   timestamp: string; // ISO string
   source: AppMode;
+  eventId?: string;
+  eventType?: 'threshold' | 'spike' | 'gradual';
+  summary?: string;
 }
+
+export interface EventDetectionConfig {
+  /** Minimum MQ-135 jump above recent baseline (raw units) to flag a sudden spike */
+  gasSpikeDelta: number;
+  /** Minimum MQ-135 percent jump above recent baseline (%) to flag a sudden spike */
+  gasSpikePercent: number;
+  /** Minimum MQ-135 net rise over window (raw units) to flag a gradual increase */
+  gradualGasRise: number;
+  /** Minimum number of consecutive readings needed for gradual trend detection */
+  gradualMinReadings: number;
+  /** Minimum linear regression fit (R², 0–100%) to distinguish steady drift from noise */
+  gradualMinFitPct: number;
+}
+
+export const DEFAULT_DETECTION_CONFIG: EventDetectionConfig = {
+  gasSpikeDelta: 65,
+  gasSpikePercent: 25,
+  gradualGasRise: 55,
+  gradualMinReadings: 6,
+  gradualMinFitPct: 58,
+};
 
 export interface SensorMeta {
   key: SensorKey;

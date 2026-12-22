@@ -220,27 +220,29 @@ export function OverviewSection({
 
         <div className="mt-4 grid grid-cols-2 gap-4 lg:grid-cols-4">
           <div className="space-y-0.5">
-            <span className="block text-[11px] text-slate-400">Latest fingerprint</span>
+            <span className="block text-[11px] text-slate-400">Latest event</span>
             <span className="block text-sm font-medium text-slate-100 truncate">
-              {analytics.episodes[0]?.fingerprint.name ?? 'None detected'}
+              {analytics.episodes[0]
+                ? `${analytics.episodes[0].eventId} · ${analytics.episodes[0].eventTypeLabel}`
+                : 'None detected'}
             </span>
           </div>
           <div className="space-y-0.5">
             <span className="block text-[11px] text-slate-400">Spikes / Gradual rises</span>
             <span className="block font-mono text-sm font-medium text-slate-100 tabular-nums">
-              {analytics.spikes.length} spikes · {analytics.gradualTrends.length} trends
+              {analytics.spikeEventsCount} spikes · {analytics.gradualEventsCount} trends
             </span>
           </div>
           <div className="space-y-0.5">
-            <span className="block text-[11px] text-slate-400">Avg recovery time</span>
+            <span className="block text-[11px] text-slate-400">Avg event duration</span>
             <span className="block font-mono text-sm font-medium text-slate-100 tabular-nums">
-              {formatDuration(analytics.avgRecoverySeconds)}
+              {formatDuration(analytics.avgDurationSeconds)}
             </span>
           </div>
           <div className="space-y-0.5">
-            <span className="block text-[11px] text-slate-400">Verified interventions</span>
+            <span className="block text-[11px] text-slate-400">Observed decreases</span>
             <span className="block font-mono text-sm font-medium text-emerald-300 tabular-nums">
-              {analytics.effectiveInterventionsCount} / {analytics.interventions.length} effective
+              {analytics.decreasedInterventionsCount} / {analytics.interventions.length} actions
             </span>
           </div>
         </div>
