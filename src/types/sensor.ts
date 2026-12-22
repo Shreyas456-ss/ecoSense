@@ -1,3 +1,4 @@
+
 export type SensorKey = 'temperature' | 'humidity' | 'gas' | 'noise';
 
 export type StatusLevel = 'normal' | 'attention' | 'warning' | 'unavailable';
@@ -29,7 +30,7 @@ export interface InterventionRecord {
   actionType: InterventionActionType;
   label: string;
   targetSensor: SensorKey;
-  timestamp: string; // ISO string when action was taken
+  timestamp: string;
   notes?: string;
   eventId?: string;
   source: AppMode;
@@ -50,7 +51,7 @@ export const INTERVENTION_OPTIONS: {
 
 export interface SensorReading {
   id: string;
-  timestamp: string; // ISO string
+  timestamp: string;
   temperature: number | null;
   humidity: number | null;
   gas: number | null;
@@ -72,7 +73,7 @@ export interface AlertEvent {
   value: number;
   unit: string;
   level: 'attention' | 'warning';
-  timestamp: string; // ISO string
+  timestamp: string;
   source: AppMode;
   eventId?: string;
   eventType?: 'threshold' | 'spike' | 'gradual';
@@ -82,20 +83,29 @@ export interface AlertEvent {
 export interface EventDetectionConfig {
   /** Minimum MQ-135 jump above recent baseline (raw units) to flag a sudden spike */
   gasSpikeDelta: number;
+
   /** Minimum MQ-135 percent jump above recent baseline (%) to flag a sudden spike */
   gasSpikePercent: number;
+
   /** Minimum MQ-135 net rise over window (raw units) to flag a gradual increase */
   gradualGasRise: number;
+
   /** Minimum number of consecutive readings needed for gradual trend detection */
   gradualMinReadings: number;
+
   /** Minimum linear regression fit (R², 0–100%) to distinguish steady drift from noise */
   gradualMinFitPct: number;
 }
 
+/**
+ * Preliminary prototype detection settings.
+ * These are tuned for the currently observed MQ-135 raw readings,
+ * not certified air-quality or gas-concentration limits.
+ */
 export const DEFAULT_DETECTION_CONFIG: EventDetectionConfig = {
-  gasSpikeDelta: 65,
-  gasSpikePercent: 25,
-  gradualGasRise: 55,
+  gasSpikeDelta: 8,
+  gasSpikePercent: 20,
+  gradualGasRise: 8,
   gradualMinReadings: 6,
   gradualMinFitPct: 58,
 };
@@ -159,14 +169,24 @@ export const SENSOR_METADATA: Record<SensorKey, SensorMeta> = {
   },
 };
 
-export const SENSOR_KEYS: SensorKey[] = ['temperature', 'humidity', 'gas', 'noise'];
+export const SENSOR_KEYS: SensorKey[] = [
+  'temperature',
+  'humidity',
+  'gas',
+  'noise',
+];
 
 export const DEFAULT_THRESHOLDS: ThresholdConfig = {
   temperature: { attention: 30, warning: 36 },
   humidity: { attention: 70, warning: 85 },
-  gas: { attention: 350, warning: 550 },
+
+  // Preliminary MQ-135 baseline: approximately 22–45 raw units.
+  // These thresholds are experimental prototype settings only.
+  gas: { attention: 46, warning: 55 },
+
   noise: { attention: 400, warning: 650 },
 };
 
 export const DEFAULT_BACKEND_URL = 'http://localhost:5000';
+
 export const POLL_INTERVAL_MS = 3000;
